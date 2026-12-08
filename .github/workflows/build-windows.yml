@@ -46,6 +46,7 @@ jobs:
             --collect-data ytmusicapi `
             --collect-all curl_cffi `
             --collect-all spotapi `
+            --collect-all spotipy `
             main.py
         shell: pwsh
 
