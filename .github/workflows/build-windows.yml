@@ -19,7 +19,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pyinstaller customtkinter spotdl yt-dlp certifi
+          pip install pyinstaller customtkinter spotdl yt-dlp certifi spotipy
 
       - name: Download ffmpeg
         run: |

@@ -686,6 +686,7 @@ class SpotifyDownloader(customtkinter.CTk):
                 "--headless",
                 "--simple-tui",
                 "--respect-skip-file",
+                "--use-official-api",
                 "--output", os.path.join(output_dir, "{artist} - {title}"),
             ] + extra_args
 
@@ -745,7 +746,18 @@ class SpotifyDownloader(customtkinter.CTk):
                                           params={"reason": "init", "productType": "web-player",
                                                   "totp": _totp, "totpVer": _ver, "totpServer": _totp},
                                           timeout=15)
-                            self._log(f"   🔍 requests (OpenSSL): status={_r2.status_code}, body={_r2.text[:150]}")
+                            self._log(f"   🔍 requests (OpenSSL): status={_r2.status_code}")
+                            self._log(f"   🔍 Body completo: {_r2.text[:500]}")
+
+                            # Prueba 4: primero ir a open.spotify.com para cookies, luego /api/token
+                            _sess = _req.Session()
+                            _r_home = _sess.get("https://open.spotify.com", timeout=15)
+                            self._log(f"   🔍 GET open.spotify.com: status={_r_home.status_code}, cookies={len(_sess.cookies)}")
+                            _r4 = _sess.get("https://open.spotify.com/api/token",
+                                           params={"reason": "init", "productType": "web-player",
+                                                   "totp": _totp, "totpVer": _ver, "totpServer": _totp},
+                                           timeout=15)
+                            self._log(f"   🔍 Con cookies previas: status={_r4.status_code}, body={_r4.text[:200]}")
 
                         except Exception as _diag_exc:
                             self._log(f"   ⚠️ Diagnóstico falló: {type(_diag_exc).__name__}: {_diag_exc}")
