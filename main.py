@@ -714,12 +714,18 @@ class SpotifyDownloader(customtkinter.CTk):
                     _signal.signal = lambda *a, **kw: None
 
                     try:
-                        # Diagnóstico: verificar que curl_cffi puede conectar con Spotify
+                        # Diagnóstico: replicar exactamente lo que hace spotapi
                         try:
                             from curl_cffi.requests import Session as _TLS
-                            with _TLS(impersonate="chrome") as _s:
+                            from spotapi.client import generate_totp as _gen_totp, get_latest_totp_secret
+                            _secret = get_latest_totp_secret()
+                            self._log(f"   🔍 Diagnóstico secret: version={_secret[0]}, len={len(_secret[1])}")
+                            _totp, _ver = _gen_totp()
+                            self._log(f"   🔍 Diagnóstico TOTP: totp={_totp}, version={_ver}")
+                            with _TLS(impersonate="chrome120") as _s:
                                 _r = _s.get("https://open.spotify.com/api/token",
-                                            params={"reason": "init", "productType": "web-player"},
+                                            params={"reason": "init", "productType": "web-player",
+                                                    "totp": _totp, "totpVer": _ver, "totpServer": _totp},
                                             timeout=15)
                                 self._log(f"   🔍 Diagnóstico curl_cffi: status={_r.status_code}, body={_r.text[:200]}")
                         except Exception as _diag_exc:
