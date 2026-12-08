@@ -43,6 +43,7 @@ jobs:
             --hidden-import certifi `
             --collect-all spotdl `
             --collect-all pykakasi `
+            --collect-data ytmusicapi `
             main.py
         shell: pwsh
 
