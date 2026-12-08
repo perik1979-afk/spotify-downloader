@@ -798,6 +798,7 @@ class SpotifyDownloader(customtkinter.CTk):
                 # si no el ThreadPoolExecutor interno de spotdl se cierra antes
                 # y da "cannot schedule new futures after shutdown".
                 threading.Thread(target=_run_spotdl).start()
+                self._log("   ⏳ Esperando líneas de spotdl...")
 
                 import time as _time
                 _last_line_time = _time.time()
