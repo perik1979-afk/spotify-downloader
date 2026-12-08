@@ -715,6 +715,7 @@ class SpotifyDownloader(customtkinter.CTk):
                         # web de spotdl en vez de descargar.
                         sys.argv = ["spotdl", "download"] + spotdl_args
                         sys.frozen = False  # type: ignore[attr-defined]
+                        self._log(f"   ▶ Ejecutando spotdl en proceso con args: {sys.argv[1:]}")
                         # Rich (la consola de spotdl) escribe a sys.stdout;
                         # lo redirigimos a un objeto que empuje líneas a la cola.
                         class _PipeWriter(io.TextIOBase):
@@ -735,6 +736,12 @@ class SpotifyDownloader(customtkinter.CTk):
                             entry_point()
                         except SystemExit:
                             pass
+                    except Exception as exc:
+                        # Capturar cualquier excepción del hilo y mostrarla en el log,
+                        # si no se pierde en silencio.
+                        import traceback
+                        self._log(f"   ❌ Error en spotdl: {exc}")
+                        self._log(traceback.format_exc())
                     finally:
                         sys.argv = old_argv
                         sys.stdout = old_stdout
