@@ -731,9 +731,9 @@ class SpotifyDownloader(customtkinter.CTk):
                             def flush(self):
                                 pass
                         sys.stdout = _PipeWriter(out_queue)
-                        from spotdl.console import entry_point
+                        from spotdl.console.entry_point import entry_point as _ep
                         try:
-                            entry_point()
+                            _ep()
                         except SystemExit:
                             pass
                     except Exception as exc:
