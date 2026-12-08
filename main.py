@@ -712,7 +712,19 @@ class SpotifyDownloader(customtkinter.CTk):
                     import signal as _signal
                     old_signal = _signal.signal
                     _signal.signal = lambda *a, **kw: None
+
                     try:
+                        # Diagnóstico: verificar que curl_cffi puede conectar con Spotify
+                        try:
+                            from curl_cffi.requests import Session as _TLS
+                            with _TLS(impersonate="chrome") as _s:
+                                _r = _s.get("https://open.spotify.com/api/token",
+                                            params={"reason": "init", "productType": "web-player"},
+                                            timeout=15)
+                                self._log(f"   🔍 Diagnóstico curl_cffi: status={_r.status_code}, body={_r.text[:200]}")
+                        except Exception as _diag_exc:
+                            self._log(f"   ⚠️ Diagnóstico curl_cffi falló: {type(_diag_exc).__name__}: {_diag_exc}")
+
                         # "download" explícito como operación (si no, spotdl en
                         # modo frozen asume que quiere la web UI).
                         # Además neutralizamos sys.frozen: entry_point() llama a
@@ -745,7 +757,10 @@ class SpotifyDownloader(customtkinter.CTk):
                         # Capturar cualquier excepción del hilo y mostrarla en el log,
                         # si no se pierde en silencio.
                         import traceback
-                        self._log(f"   ❌ Error en spotdl: {exc}")
+                        detail = str(exc)
+                        if hasattr(exc, "error") and exc.error:
+                            detail += f" | Detalle: {exc.error}"
+                        self._log(f"   ❌ Error en spotdl: {detail}")
                         self._log(traceback.format_exc())
                     finally:
                         _signal.signal = old_signal

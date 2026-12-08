@@ -44,6 +44,8 @@ jobs:
             --collect-all spotdl `
             --collect-all pykakasi `
             --collect-data ytmusicapi `
+            --collect-all curl_cffi `
+            --collect-all spotapi `
             main.py
         shell: pwsh
 
