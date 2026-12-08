@@ -21,6 +21,7 @@ import pathlib
 import hashlib
 import tempfile
 import socket
+import ssl
 from pathlib import Path
 
 try:
@@ -38,6 +39,9 @@ APP_VERSION = "1.0"
 SYSTEM = platform.system()  # Windows, Darwin, Linux
 IS_WINDOWS = SYSTEM == "Windows"
 IS_MAC = SYSTEM == "Darwin"
+
+# Flags para que subprocess no abra ventana de consola en Windows
+_NO_WINDOW = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
 
 # ── Colores del tema ──
 customtkinter.set_appearance_mode("dark")
@@ -362,11 +366,20 @@ class SpotifyDownloader(customtkinter.CTk):
             if os.path.isdir(candidate):
                 search_paths.append(candidate)
 
-        # En Windows, agregar rutas típicas
+        # En Windows, agregar rutas típicas (incluyendo Scripts del Python del sistema)
         if IS_WINDOWS:
             search_paths.extend([
                 os.path.expandvars(r"%ProgramFiles%\ffmpeg\bin"),
                 os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WindowsApps"),
+                # Scripts de pip en el Python del sistema (donde se instala spotdl)
+                os.path.expandvars(r"%APPDATA%\Python\Python314\Scripts"),
+                os.path.expandvars(r"%APPDATA%\Python\Python313\Scripts"),
+                os.path.expandvars(r"%APPDATA%\Python\Python312\Scripts"),
+                os.path.expandvars(r"%APPDATA%\Python\Python311\Scripts"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python314\Scripts"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python313\Scripts"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python312\Scripts"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Python\Python311\Scripts"),
             ])
 
         for search_dir in search_paths:
@@ -410,7 +423,8 @@ class SpotifyDownloader(customtkinter.CTk):
                     self._log("   (esto puede tardar unos minutos)")
                     result = subprocess.run(
                         [sys.executable, "-m", "pip", "install", "--quiet", "spotdl"],
-                        capture_output=True, text=True
+                        capture_output=True, text=True,
+                        creationflags=_NO_WINDOW
                     )
                     if result.returncode == 0:
                         self._log(f"   ✅ {name} instalado")
@@ -420,7 +434,8 @@ class SpotifyDownloader(customtkinter.CTk):
                 elif name == "yt-dlp":
                     result = subprocess.run(
                         [sys.executable, "-m", "pip", "install", "--quiet", "yt-dlp"],
-                        capture_output=True, text=True
+                        capture_output=True, text=True,
+                        creationflags=_NO_WINDOW
                     )
                     if result.returncode == 0:
                         self._log(f"   ✅ {name} instalado")
@@ -448,10 +463,8 @@ class SpotifyDownloader(customtkinter.CTk):
         """Instalar ffmpeg en Windows descargando un binario."""
         self._log("   Descargando ffmpeg para Windows...")
         try:
-            # Usar un mirror confiable de gyan.dev
+            # BtbN/FFmpeg-Builds es el mirror más confiable
             url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-            # Alternativa más estable
-            url = "https://unifrog-media.s3.eu-west-2.amazonaws.com/ffmpeg-release-essentials.zip"
 
             with tempfile.TemporaryDirectory() as tmpdir:
                 zip_path = os.path.join(tmpdir, "ffmpeg.zip")
@@ -492,7 +505,8 @@ class SpotifyDownloader(customtkinter.CTk):
             return
         result = subprocess.run(
             [brew_path, "install", "ffmpeg"],
-            capture_output=True, text=True
+            capture_output=True, text=True,
+            creationflags=_NO_WINDOW
         )
         if result.returncode == 0:
             self._log("   ✅ ffmpeg instalado con Homebrew")
@@ -503,22 +517,40 @@ class SpotifyDownloader(customtkinter.CTk):
         """Instalar deno."""
         self._log("   Intentando instalar deno...")
         if IS_WINDOWS:
-            result = subprocess.run(
-                ["powershell", "-Command", "deno install"],
-                capture_output=True, text=True
-            )
+            # En Windows descargar el zip de deno desde GitHub releases
+            try:
+                url = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    zip_path = os.path.join(tmpdir, "deno.zip")
+                    urllib.request.urlretrieve(url, zip_path)
+                    import zipfile
+                    with zipfile.ZipFile(zip_path, 'r') as z:
+                        z.extractall(tmpdir)
+                    # Buscar deno.exe
+                    for root, dirs, files in os.walk(tmpdir):
+                        if "deno.exe" in files:
+                            deno_exe = os.path.join(root, "deno.exe")
+                            script_dir = Path(__file__).parent
+                            dest = os.path.join(script_dir, "deno.exe")
+                            shutil.copy2(deno_exe, dest)
+                            self._log("   ✅ deno.exe copiado")
+                            return
+                self._log("   ⚠️ deno no encontrado en el zip")
+            except Exception as e:
+                self._log(f"   ⚠️ No se pudo instalar deno: {e}")
         else:
             curl_path = self._find_binary("curl") or "/usr/bin/curl"
             sh_path = self._find_binary("sh") or "/bin/sh"
             # deno.land/install.sh se ejecuta con sh -c "curl ... | sh"
             result = subprocess.run(
                 [sh_path, "-c", f"{curl_path} -fsSL https://deno.land/install.sh | sh"],
-                capture_output=True, text=True
+                capture_output=True, text=True,
+                creationflags=_NO_WINDOW
             )
-        if result.returncode == 0:
-            self._log("   ✅ deno instalado")
-        else:
-            self._log("   ⚠️ No se pudo instalar deno automáticamente")
+            if result.returncode == 0:
+                self._log("   ✅ deno instalado")
+            else:
+                self._log("   ⚠️ No se pudo instalar deno automáticamente")
 
     # ── Descargar playlist ──
     def _get_spotify_track_count(self, url):
@@ -526,7 +558,14 @@ class SpotifyDownloader(customtkinter.CTk):
         try:
             # Intentar extraer del HTML de Spotify
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            html = urllib.request.urlopen(req, timeout=10).read().decode('utf-8', errors='ignore')
+            # En Windows el bundle de certs puede faltar; usar certifi si existe
+            ctx = ssl.create_default_context()
+            try:
+                import certifi
+                ctx = ssl.create_default_context(cafile=certifi.where())
+            except ImportError:
+                pass
+            html = urllib.request.urlopen(req, timeout=10, context=ctx).read().decode('utf-8', errors='ignore')
 
             # Buscar número de tracks en el HTML
             count_match = re.search(r'"total":(\d+)', html)
@@ -568,12 +607,16 @@ class SpotifyDownloader(customtkinter.CTk):
                 self._log("   Instalando spotdl...")
                 subprocess.run(
                     [sys.executable, "-m", "pip", "install", "spotdl"],
-                    capture_output=True, text=True
+                    capture_output=True, text=True,
+                    creationflags=_NO_WINDOW
                 )
                 spotdl_path = self._find_binary("spotdl")
                 if not spotdl_path:
                     self._log("   ❌ spotdl no disponible tras instalación")
-                    self._log("   Asegúrate de tener Python 3.8+ instalado en tu Mac:")
+                    if IS_WINDOWS:
+                        self._log("   Asegúrate de tener Python 3.8+ instalado:")
+                    else:
+                        self._log("   Asegúrate de tener Python 3.8+ instalado en tu Mac:")
                     self._log("      https://www.python.org/downloads/")
                     self._download_finished(False, "spotdl no disponible — ¿tienes Python?")
                     return
@@ -622,7 +665,8 @@ class SpotifyDownloader(customtkinter.CTk):
                 text=True,
                 bufsize=1,
                 encoding='utf-8',
-                errors='replace'
+                errors='replace',
+                creationflags=_NO_WINDOW
             )
 
             self.download_process = process
