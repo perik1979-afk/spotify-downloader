@@ -1,0 +1,32 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['main.py', '.github/workflows/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install pyinstaller customtkinter spotdl yt-dlp
+
+      - name: Build EXE
+        run: |
+          pyinstaller --name SpotifyDownloader --windowed --onefile --clean --noconfirm main.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotifyDownloader-Windows
+          path: dist/SpotifyDownloader.exe
