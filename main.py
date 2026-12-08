@@ -420,6 +420,17 @@ class SpotifyDownloader(customtkinter.CTk):
         status = {}
         for name, cmd in deps.items():
             found_path = self._find_binary(cmd)
+            # En modo frozen, yt-dlp y spotdl van como módulos Python embebidos
+            # (no como binarios), así que se verifican con importlib.
+            if not found_path and getattr(sys, "frozen", False):
+                module_name = name.replace("-", "_")
+                try:
+                    import importlib.util
+                    spec = importlib.util.find_spec(module_name)
+                    if spec is not None:
+                        found_path = f"(módulo embebido: {module_name})"
+                except Exception:
+                    pass
             status[name] = {
                 "installed": found_path is not None,
                 "path": found_path
@@ -430,11 +441,16 @@ class SpotifyDownloader(customtkinter.CTk):
         """Instalar dependencias faltantes."""
         deps_status = self._get_deps_status()
         installed_any = False
+        frozen = getattr(sys, "frozen", False)
 
         for name, info in deps_status.items():
             if not info["installed"]:
                 self._log(f"📦 Instalando {name}...")
-                if name == "spotdl":
+                if frozen and name in ("spotdl", "yt-dlp"):
+                    # En modo frozen los módulos van empaquetados; pip no
+                    # existe, así que solo se avisa.
+                    self._log(f"   ⚠️ {name} no encontrado en el bundle")
+                elif name == "spotdl":
                     self._log("   (esto puede tardar unos minutos)")
                     result = subprocess.run(
                         [sys.executable, "-m", "pip", "install", "--quiet", "spotdl"],
@@ -690,8 +706,15 @@ class SpotifyDownloader(customtkinter.CTk):
                     """Ejecuta spotdl en proceso capturando su salida."""
                     old_argv = sys.argv
                     old_stdout = sys.stdout
+                    old_frozen = getattr(sys, "frozen", False)
                     try:
-                        sys.argv = ["spotdl"] + spotdl_args
+                        # "download" explícito como operación (si no, spotdl en
+                        # modo frozen asume que quiere la web UI).
+                        # Además neutralizamos sys.frozen: entry_point() llama a
+                        # is_executable() y, si está frozen, arranca el servidor
+                        # web de spotdl en vez de descargar.
+                        sys.argv = ["spotdl", "download"] + spotdl_args
+                        sys.frozen = False  # type: ignore[attr-defined]
                         # Rich (la consola de spotdl) escribe a sys.stdout;
                         # lo redirigimos a un objeto que empuje líneas a la cola.
                         class _PipeWriter(io.TextIOBase):
@@ -715,6 +738,13 @@ class SpotifyDownloader(customtkinter.CTk):
                     finally:
                         sys.argv = old_argv
                         sys.stdout = old_stdout
+                        if old_frozen:
+                            sys.frozen = True  # type: ignore[attr-defined]
+                        else:
+                            try:
+                                del sys.frozen  # type: ignore[attr-defined]
+                            except AttributeError:
+                                pass
                         out_queue.put(None)  # señal de fin
 
                 threading.Thread(target=_run_spotdl, daemon=True).start()
