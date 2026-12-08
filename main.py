@@ -349,7 +349,8 @@ class SpotifyDownloader(customtkinter.CTk):
         # En modo frozen: buscar los binarios adjuntos junto al ejecutable
         if getattr(sys, "frozen", False):
             exe_dir = os.path.dirname(sys.executable)
-            for base in [exe_dir, getattr(sys, "_MEIPASS", None)]:
+            for base in [exe_dir, getattr(sys, "_MEIPASS", None),
+                         os.path.join(exe_dir, "_internal")]:
                 if not base:
                     continue
                 candidate = os.path.join(base, name + ".exe" if IS_WINDOWS else name)
@@ -634,8 +635,7 @@ class SpotifyDownloader(customtkinter.CTk):
             # Verificar que spotdl esté disponible.
             # En modo frozen (PyInstaller), spotdl va empaquetado como módulo
             # Python y se ejecuta EN PROCESO (el launcher spotdl.exe del runner
-            # lleva una ruta embebida a su Python que no existe en otros PCs,
-            # así que preferimos siempre el modo en proceso cuando frozen).
+            # lleva una ruta embebida a su Python que no existe en otros PCs).
             use_module = getattr(sys, "frozen", False)
             spotdl_path = None if use_module else self._find_binary("spotdl")
 
@@ -715,53 +715,6 @@ class SpotifyDownloader(customtkinter.CTk):
                     _signal.signal = lambda *a, **kw: None
 
                     try:
-                        # Diagnóstico: replicar exactamente lo que hace spotapi
-                        try:
-                            from curl_cffi.requests import Session as _TLS
-                            from spotapi.client import generate_totp as _gen_totp, get_latest_totp_secret
-                            _secret = get_latest_totp_secret()
-                            self._log(f"   🔍 Diagnóstico secret: version={_secret[0]}, len={len(_secret[1])}")
-                            _totp, _ver = _gen_totp()
-                            self._log(f"   🔍 Diagnóstico TOTP: totp={_totp}, version={_ver}")
-
-                            # Prueba 1: curl_cffi con chrome120 (como spotapi)
-                            with _TLS(impersonate="chrome120") as _s:
-                                _r = _s.get("https://open.spotify.com/api/token",
-                                            params={"reason": "init", "productType": "web-player",
-                                                    "totp": _totp, "totpVer": _ver, "totpServer": _totp},
-                                            timeout=15)
-                                self._log(f"   🔍 curl_cffi chrome120: status={_r.status_code}")
-
-                            # Prueba 2: curl_cffi sin impersonate (TLS normal)
-                            with _TLS() as _s:
-                                _r1b = _s.get("https://open.spotify.com/api/token",
-                                             params={"reason": "init", "productType": "web-player",
-                                                     "totp": _totp, "totpVer": _ver, "totpServer": _totp},
-                                             timeout=15)
-                                self._log(f"   🔍 curl_cffi sin impersonate: status={_r1b.status_code}")
-
-                            # Prueba 3: requests (OpenSSL normal, sin impersonate)
-                            import requests as _req
-                            _r2 = _req.get("https://open.spotify.com/api/token",
-                                          params={"reason": "init", "productType": "web-player",
-                                                  "totp": _totp, "totpVer": _ver, "totpServer": _totp},
-                                          timeout=15)
-                            self._log(f"   🔍 requests (OpenSSL): status={_r2.status_code}")
-                            self._log(f"   🔍 Body completo: {_r2.text[:500]}")
-
-                            # Prueba 4: primero ir a open.spotify.com para cookies, luego /api/token
-                            _sess = _req.Session()
-                            _r_home = _sess.get("https://open.spotify.com", timeout=15)
-                            self._log(f"   🔍 GET open.spotify.com: status={_r_home.status_code}, cookies={len(_sess.cookies)}")
-                            _r4 = _sess.get("https://open.spotify.com/api/token",
-                                           params={"reason": "init", "productType": "web-player",
-                                                   "totp": _totp, "totpVer": _ver, "totpServer": _totp},
-                                           timeout=15)
-                            self._log(f"   🔍 Con cookies previas: status={_r4.status_code}, body={_r4.text[:200]}")
-
-                        except Exception as _diag_exc:
-                            self._log(f"   ⚠️ Diagnóstico falló: {type(_diag_exc).__name__}: {_diag_exc}")
-
                         # "download" explícito como operación (si no, spotdl en
                         # modo frozen asume que quiere la web UI).
                         # Además neutralizamos sys.frozen: entry_point() llama a
@@ -777,10 +730,15 @@ class SpotifyDownloader(customtkinter.CTk):
                                 self._q = q
                                 self._buf = ""
                             def write(self, s):
-                                self._buf += s
+                                # Rich puede escribir con \r (barras de progreso)
+                                # sin \n; tratamos ambos como separadores para
+                                # que las líneas lleguen al log aunque rich no
+                                # detecte terminal.
+                                self._buf += s.replace("\r", "\n")
                                 while "\n" in self._buf:
                                     line, self._buf = self._buf.split("\n", 1)
-                                    self._q.put(line)
+                                    if line.strip():
+                                        self._q.put(line.strip())
                                 return len(s)
                             def flush(self):
                                 pass
@@ -817,13 +775,30 @@ class SpotifyDownloader(customtkinter.CTk):
                 # y da "cannot schedule new futures after shutdown".
                 threading.Thread(target=_run_spotdl).start()
 
+                import time as _time
+                _last_line_time = _time.time()
+                _last_mp3_count = -1
                 while True:
                     try:
                         line = out_queue.get(timeout=0.5)
                     except _queue.Empty:
+                        # Monitoreo de MP3s en disco: muestra progreso real
+                        # aunque rich no emita líneas (barras con \r).
+                        try:
+                            current_mp3s = len(list(Path(output_dir).glob("*.mp3")))
+                            if current_mp3s != _last_mp3_count:
+                                self._log(f"   🎵 {current_mp3s} MP3 en la carpeta...")
+                                _last_mp3_count = current_mp3s
+                        except Exception:
+                            pass
+                        # Heartbeat: si pasan 20s sin líneas ni cambios, avisar
+                        if _time.time() - _last_line_time > 20:
+                            self._log("   ⏳ Siguiendo descargando... (puede tardar varios minutos)")
+                            _last_line_time = _time.time()
                         continue
                     if line is None:
                         break
+                    _last_line_time = _time.time()
                     self._process_spotdl_line(line, output_dir)
 
                 returncode = 0
