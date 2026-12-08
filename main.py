@@ -617,9 +617,10 @@ class SpotifyDownloader(customtkinter.CTk):
 
             # Verificar que spotdl esté disponible.
             # En modo frozen (PyInstaller), spotdl va empaquetado como módulo
-            # Python y se ejecuta EN PROCESO (sys.executable no es un
-            # intérprete genérico, así que "-m spotdl" no funcionaría).
-            use_module = getattr(sys, "frozen", False) and not self._find_binary("spotdl")
+            # Python y se ejecuta EN PROCESO (el launcher spotdl.exe del runner
+            # lleva una ruta embebida a su Python que no existe en otros PCs,
+            # así que preferimos siempre el modo en proceso cuando frozen).
+            use_module = getattr(sys, "frozen", False)
             spotdl_path = None if use_module else self._find_binary("spotdl")
 
             if not spotdl_path and not use_module:
