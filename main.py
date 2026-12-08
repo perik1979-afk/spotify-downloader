@@ -736,13 +736,6 @@ class SpotifyDownloader(customtkinter.CTk):
                             def flush(self):
                                 pass
                         sys.stdout = _PipeWriter(out_queue)
-                        # spotdl usa ThreadPoolExecutor internamente; al correr en
-                        # un hilo secundario, el atexit de concurrent.futures lo
-                        # cierra antes de tiempo y da "cannot schedule new futures
-                        # after shutdown". Lo parcheamos para que no lo haga.
-                        import concurrent.futures as _cf
-                        old_shutdown = _cf._shutdown_python_at_exit
-                        _cf._shutdown_python_at_exit = lambda: None  # type: ignore[attr-defined]
                         from spotdl.console.entry_point import entry_point as _ep
                         try:
                             _ep()
