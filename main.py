@@ -722,14 +722,33 @@ class SpotifyDownloader(customtkinter.CTk):
                             self._log(f"   🔍 Diagnóstico secret: version={_secret[0]}, len={len(_secret[1])}")
                             _totp, _ver = _gen_totp()
                             self._log(f"   🔍 Diagnóstico TOTP: totp={_totp}, version={_ver}")
+
+                            # Prueba 1: curl_cffi con chrome120 (como spotapi)
                             with _TLS(impersonate="chrome120") as _s:
                                 _r = _s.get("https://open.spotify.com/api/token",
                                             params={"reason": "init", "productType": "web-player",
                                                     "totp": _totp, "totpVer": _ver, "totpServer": _totp},
                                             timeout=15)
-                                self._log(f"   🔍 Diagnóstico curl_cffi: status={_r.status_code}, body={_r.text[:200]}")
+                                self._log(f"   🔍 curl_cffi chrome120: status={_r.status_code}")
+
+                            # Prueba 2: curl_cffi sin impersonate (TLS normal)
+                            with _TLS() as _s:
+                                _r1b = _s.get("https://open.spotify.com/api/token",
+                                             params={"reason": "init", "productType": "web-player",
+                                                     "totp": _totp, "totpVer": _ver, "totpServer": _totp},
+                                             timeout=15)
+                                self._log(f"   🔍 curl_cffi sin impersonate: status={_r1b.status_code}")
+
+                            # Prueba 3: requests (OpenSSL normal, sin impersonate)
+                            import requests as _req
+                            _r2 = _req.get("https://open.spotify.com/api/token",
+                                          params={"reason": "init", "productType": "web-player",
+                                                  "totp": _totp, "totpVer": _ver, "totpServer": _totp},
+                                          timeout=15)
+                            self._log(f"   🔍 requests (OpenSSL): status={_r2.status_code}, body={_r2.text[:150]}")
+
                         except Exception as _diag_exc:
-                            self._log(f"   ⚠️ Diagnóstico curl_cffi falló: {type(_diag_exc).__name__}: {_diag_exc}")
+                            self._log(f"   ⚠️ Diagnóstico falló: {type(_diag_exc).__name__}: {_diag_exc}")
 
                         # "download" explícito como operación (si no, spotdl en
                         # modo frozen asume que quiere la web UI).
