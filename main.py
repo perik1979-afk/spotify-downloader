@@ -714,7 +714,29 @@ class SpotifyDownloader(customtkinter.CTk):
                     old_signal = _signal.signal
                     _signal.signal = lambda *a, **kw: None
 
+                    # En Windows, spotdl usa ProactorEventLoop (IOCP) que puede
+                    # colgarse en hilos secundarios sin consola. Forzamos
+                    # SelectorEventLoop, que funciona igual en todos los SOs.
+                    import asyncio as _asyncio
+
+                    def _force_selector(*a, **kw):
+                        return _asyncio.SelectorEventLoop()
+
+                    old_proactor = getattr(_asyncio, "ProactorEventLoop", None)
+                    _asyncio.ProactorEventLoop = _force_selector
+
                     try:
+                        # yt-dlp busca deno/ffmpeg junto al exe (sys.executable),
+                        # pero en el bundle onedir están en _internal/. Añadimos
+                        # _internal/ al PATH para que los encuentre.
+                        import os as _os
+                        _exe_dir = _os.path.dirname(sys.executable)
+                        _internal = _os.path.join(_exe_dir, "_internal")
+                        if _os.path.isdir(_internal):
+                            _os.environ["PATH"] = (
+                                _internal + _os.pathsep + _os.environ.get("PATH", "")
+                            )
+
                         # "download" explícito como operación (si no, spotdl en
                         # modo frozen asume que quiere la web UI).
                         # Además neutralizamos sys.frozen: entry_point() llama a
@@ -759,6 +781,8 @@ class SpotifyDownloader(customtkinter.CTk):
                         self._log(traceback.format_exc())
                     finally:
                         _signal.signal = old_signal
+                        if old_proactor is not None:
+                            _asyncio.ProactorEventLoop = old_proactor
                         sys.argv = old_argv
                         sys.stdout = old_stdout
                         if old_frozen:
