@@ -335,11 +335,26 @@ class SpotifyDownloader(customtkinter.CTk):
             self.install_deps_btn.grid_remove()
 
     def _find_binary(self, name):
-        """Buscar un binario en PATH y rutas conocidas del sistema."""
+        """Buscar un binario en PATH y rutas conocidas del sistema.
+
+        En modo frozen (PyInstaller), los binarios adjuntos se buscan junto
+        al ejecutable (sys._MEIPASS para onefile, directorio del exe para
+        onedir).
+        """
         # Primero intentar con shutil.which (PATH estándar)
         result = shutil.which(name)
         if result:
             return result
+
+        # En modo frozen: buscar los binarios adjuntos junto al ejecutable
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(sys.executable)
+            for base in [exe_dir, getattr(sys, "_MEIPASS", None)]:
+                if not base:
+                    continue
+                candidate = os.path.join(base, name + ".exe" if IS_WINDOWS else name)
+                if os.path.isfile(candidate):
+                    return candidate
 
         # Rutas comunes donde pueden estar los binarios
         search_paths = [
@@ -600,9 +615,14 @@ class SpotifyDownloader(customtkinter.CTk):
                 self._log(f"\n📦 Instalando dependencias faltantes...")
                 self._install_deps()
 
-            # Verificar que spotdl esté disponible
-            spotdl_path = self._find_binary("spotdl")
-            if not spotdl_path:
+            # Verificar que spotdl esté disponible.
+            # En modo frozen (PyInstaller), spotdl va empaquetado como módulo
+            # Python y se ejecuta EN PROCESO (sys.executable no es un
+            # intérprete genérico, así que "-m spotdl" no funcionaría).
+            use_module = getattr(sys, "frozen", False) and not self._find_binary("spotdl")
+            spotdl_path = None if use_module else self._find_binary("spotdl")
+
+            if not spotdl_path and not use_module:
                 # Intentar instalar de nuevo
                 self._log("   Instalando spotdl...")
                 subprocess.run(
@@ -639,11 +659,10 @@ class SpotifyDownloader(customtkinter.CTk):
             if ffmpeg_path:
                 extra_args += ["--ffmpeg", ffmpeg_path]
 
-            # Construir comando spotdl
+            # Args de spotdl (comunes a ambos modos)
             # spotdl 4.x: no hay opción --output-dir; el directorio de salida se
             # obtiene del prefijo de ruta en --output (todo lo anterior a la plantilla).
-            cmd = [
-                spotdl_path,
+            spotdl_args = [
                 clean_url,
                 "--audio", "youtube-music",
                 "--format", "mp3",
@@ -653,69 +672,96 @@ class SpotifyDownloader(customtkinter.CTk):
                 "--output", os.path.join(output_dir, "{artist} - {title}"),
             ] + extra_args
 
-            self._log(f"\n▶ Ejecutando: {' '.join(cmd)}")
-            self._log("=" * 60)
-
-            # Ejecutar (stdin=DEVNULL para que spotdl no se quede esperando input)
-            process = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                encoding='utf-8',
-                errors='replace',
-                creationflags=_NO_WINDOW
-            )
-
-            self.download_process = process
-            self.mp3_count = 0
-
             # Guardar todas las líneas de spotdl para el resumen final
             self._spotdl_lines = []
 
-            # Patrones de las líneas clave de spotdl para progreso y resumen
-            found_re = re.compile(r'Found (\d+) songs? in .+\((Playlist|Album)\)')
-            complete_re = re.compile(r'^(\d+)/(\d+) complete$')
+            if use_module:
+                # ── Modo frozen: ejecutar spotdl en proceso ──
+                # Redirigimos stdout/stderr a un pipe que lee este hilo,
+                # igual que con el subprocess.
+                import io
+                import queue as _queue
+
+                self._log("=" * 60)
+                out_queue: "_queue.Queue" = _queue.Queue()
+
+                def _run_spotdl():
+                    """Ejecuta spotdl en proceso capturando su salida."""
+                    old_argv = sys.argv
+                    old_stdout = sys.stdout
+                    try:
+                        sys.argv = ["spotdl"] + spotdl_args
+                        # Rich (la consola de spotdl) escribe a sys.stdout;
+                        # lo redirigimos a un objeto que empuje líneas a la cola.
+                        class _PipeWriter(io.TextIOBase):
+                            def __init__(self, q):
+                                self._q = q
+                                self._buf = ""
+                            def write(self, s):
+                                self._buf += s
+                                while "\n" in self._buf:
+                                    line, self._buf = self._buf.split("\n", 1)
+                                    self._q.put(line)
+                                return len(s)
+                            def flush(self):
+                                pass
+                        sys.stdout = _PipeWriter(out_queue)
+                        from spotdl.console import entry_point
+                        try:
+                            entry_point()
+                        except SystemExit:
+                            pass
+                    finally:
+                        sys.argv = old_argv
+                        sys.stdout = old_stdout
+                        out_queue.put(None)  # señal de fin
+
+                threading.Thread(target=_run_spotdl, daemon=True).start()
+
+                while True:
+                    try:
+                        line = out_queue.get(timeout=0.5)
+                    except _queue.Empty:
+                        continue
+                    if line is None:
+                        break
+                    self._process_spotdl_line(line, output_dir)
+
+                returncode = 0
+            else:
+                # ── Modo script: ejecutar spotdl como subprocess ──
+                cmd = [spotdl_path] + spotdl_args
+                self._log(f"\n▶ Ejecutando: {' '.join(cmd)}")
+                self._log("=" * 60)
+
+                process = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    encoding='utf-8',
+                    errors='replace',
+                    creationflags=_NO_WINDOW
+                )
+
+                self.download_process = process
+                self.mp3_count = 0
+
+                while True:
+                    line = process.stdout.readline()
+                    if not line and process.poll() is not None:
+                        break
+                    if line:
+                        self._process_spotdl_line(line.rstrip('\n').strip(), output_dir)
+
+                returncode = process.wait()
+
+            # ── Resumen final (común a ambos modos) ──
+            final_count = len(list(Path(output_dir).glob("*.mp3")))
             skipped_re = re.compile(r': Skipped$')
             error_re = re.compile(r'Error downloading song (.+?)(?:\s*:|$)')
-
-            while True:
-                line = process.stdout.readline()
-                if not line and process.poll() is not None:
-                    break
-
-                if line:
-                    line = line.rstrip('\n').strip()
-                    self._spotdl_lines.append(line)
-                    self._log(f"   {line[:120]}")
-
-                    # Detectar total de canciones desde la salida de spotdl
-                    m = found_re.search(line)
-                    if m and not self.total_tracks:
-                        self.total_tracks = int(m.group(1))
-
-                    # Progreso por "N/M complete"
-                    m = complete_re.match(line)
-                    if m:
-                        done, total = int(m.group(1)), int(m.group(2))
-                        self.progress_label.configure(text=f"Descargando {done}/{total}...")
-                        self._update_progress(done / max(total, 1))
-
-                    # Contar MP3s en disco como respaldo de progreso
-                    try:
-                        current_mp3s = len(list(Path(output_dir).glob("*.mp3")))
-                        with self.lock:
-                            self.mp3_count = current_mp3s
-                        if self.total_tracks and self.total_tracks > 0:
-                            self._update_progress(current_mp3s / self.total_tracks)
-                    except Exception:
-                        pass
-
-            process.wait()
-
-            final_count = len(list(Path(output_dir).glob("*.mp3")))
             skipped = sum(1 for line in self._spotdl_lines if skipped_re.search(line))
             failed = [m.group(1) for line in self._spotdl_lines
                       if (m := error_re.match(line))]
@@ -724,7 +770,7 @@ class SpotifyDownloader(customtkinter.CTk):
             new_downloaded = max(0, final_count - existing_at_start)
 
             self._log("=" * 60)
-            if process.returncode == 0 or process.returncode is None:
+            if returncode == 0 or returncode is None:
                 self._log(f"\n✅ ¡Descarga completada!")
                 self._log(f"   Canciones nuevas descargadas: {new_downloaded}")
                 if existing_at_start > 0:
@@ -738,8 +784,8 @@ class SpotifyDownloader(customtkinter.CTk):
                         self._log(f"      ... y {len(failed) - 5} más")
                 self._download_finished(True, f"{new_downloaded} nuevas, {final_count} en total")
             else:
-                self._log(f"\n❌ spotdl terminó con código {process.returncode}")
-                self._download_finished(False, f"Error (código {process.returncode})")
+                self._log(f"\n❌ spotdl terminó con código {returncode}")
+                self._download_finished(False, f"Error (código {returncode})")
 
         except Exception as e:
             self._log(f"\n❌ Error: {e}")
@@ -747,6 +793,40 @@ class SpotifyDownloader(customtkinter.CTk):
         finally:
             self.download_process = None
             self.is_downloading = False
+
+    def _process_spotdl_line(self, line, output_dir):
+        """Procesar una línea de salida de spotdl (progreso + log)."""
+        if not line:
+            return
+        self._spotdl_lines.append(line)
+        self._log(f"   {line[:120]}")
+
+        # Patrones de las líneas clave de spotdl para progreso y resumen
+        found_re = re.compile(r'Found (\d+) songs? in .+\((Playlist|Album)\)')
+        complete_re = re.compile(r'^(\d+)/(\d+) complete$')
+        error_re = re.compile(r'Error downloading song (.+?)(?:\s*:|$)')
+
+        # Detectar total de canciones desde la salida de spotdl
+        m = found_re.search(line)
+        if m and not self.total_tracks:
+            self.total_tracks = int(m.group(1))
+
+        # Progreso por "N/M complete"
+        m = complete_re.match(line)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            self.progress_label.configure(text=f"Descargando {done}/{total}...")
+            self._update_progress(done / max(total, 1))
+
+        # Contar MP3s en disco como respaldo de progreso
+        try:
+            current_mp3s = len(list(Path(output_dir).glob("*.mp3")))
+            with self.lock:
+                self.mp3_count = current_mp3s
+            if self.total_tracks and self.total_tracks > 0:
+                self._update_progress(current_mp3s / self.total_tracks)
+        except Exception:
+            pass
 
     def _download_finished(self, success, message):
         """Callback cuando termina la descarga."""
