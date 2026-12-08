@@ -707,6 +707,11 @@ class SpotifyDownloader(customtkinter.CTk):
                     old_argv = sys.argv
                     old_stdout = sys.stdout
                     old_frozen = getattr(sys, "frozen", False)
+                    # signal.signal() solo funciona en el hilo principal; spotdl
+                    # lo llama internamente, así que lo parcheamos a no-op.
+                    import signal as _signal
+                    old_signal = _signal.signal
+                    _signal.signal = lambda *a, **kw: None
                     try:
                         # "download" explícito como operación (si no, spotdl en
                         # modo frozen asume que quiere la web UI).
@@ -743,6 +748,7 @@ class SpotifyDownloader(customtkinter.CTk):
                         self._log(f"   ❌ Error en spotdl: {exc}")
                         self._log(traceback.format_exc())
                     finally:
+                        _signal.signal = old_signal
                         sys.argv = old_argv
                         sys.stdout = old_stdout
                         if old_frozen:
