@@ -42,6 +42,7 @@ jobs:
             --add-binary "$spotdl;." `
             --hidden-import certifi `
             --collect-all spotdl `
+            --collect-all pykakasi `
             main.py
         shell: pwsh
 
