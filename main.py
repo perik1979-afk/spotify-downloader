@@ -22,6 +22,8 @@ import hashlib
 import tempfile
 import socket
 import ssl
+import base64
+import webbrowser
 from pathlib import Path
 
 try:
@@ -59,6 +61,327 @@ if IS_MAC:
         pass
 
 
+# ── Configuración persistente (credenciales opcionales) ──
+def _app_data_dir() -> Path:
+    """Directorio de datos de la app (configuración + log)."""
+    if IS_WINDOWS:
+        base = os.environ.get("APPDATA") or str(Path.home())
+        return Path(base) / "SpotifyDownloader"
+    if IS_MAC:
+        return Path.home() / "Library" / "Application Support" / "SpotifyDownloader"
+    return Path(
+        os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
+    ) / "spotify-downloader"
+
+
+def _load_config() -> dict:
+    """Cargar config.json (credenciales propias opcionales)."""
+    try:
+        path = _app_data_dir() / "config.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_config(cfg: dict) -> None:
+    """Guardar config.json."""
+    path = _app_data_dir() / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def _spotify_http_get(url: str, timeout: int = 20) -> str:
+    """GET con User-Agent de navegador y certifi si está disponible."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0 Safari/537.36"
+            ),
+            "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        },
+    )
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def _extract_spotify_entity(url: str):
+    """Extraer (tipo, id) de una URL/URI de Spotify.
+
+    tipo: playlist | album | track
+    """
+    m = re.search(
+        r"open\.spotify\.com/(?:intl-[a-z-]+/)?(playlist|album|track)/([A-Za-z0-9]+)",
+        url,
+    )
+    if m:
+        return m.group(1), m.group(2)
+    m = re.search(r"spotify:(playlist|album|track):([A-Za-z0-9]+)", url)
+    if m:
+        return m.group(1), m.group(2)
+    return None, None
+
+
+def _find_first_track_list(obj):
+    """Buscar recursivamente la primera clave 'trackList' con una lista."""
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            value = cur.get("trackList")
+            if isinstance(value, list):
+                return value
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+def _find_embed_track_entity(obj):
+    """Buscar la entidad de una canción suelta en el JSON del embed."""
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            entity = cur.get("entity")
+            if (
+                isinstance(entity, dict)
+                and str(entity.get("uri", "")).startswith("spotify:track:")
+            ):
+                return entity
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+def _get_embed_tracks(url: str):
+    """Obtener las canciones vía embed público de Spotify (sin credenciales).
+
+    Evita la API oficial y el rate limit (429 QUOTA_EXCEEDED) de la app
+    compartida de spotdl. Devuelve una lista de dicts con 'title', 'artists'
+    y 'uri', o None si no se pudo leer.
+
+    Sirve para playlists, álbumes y canciones sueltas. Limitación: el embed
+    de playlist/álbum muestra como máximo 100 canciones.
+    """
+    kind, entity_id = _extract_spotify_entity(url)
+    if not kind or not entity_id:
+        return None
+
+    embed_url = f"https://open.spotify.com/embed/{kind}/{entity_id}"
+    html = _spotify_http_get(embed_url)
+
+    tracks = None
+    data = None
+    # 1) Página Next.js: JSON completo en __NEXT_DATA__
+    m = re.search(
+        r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+        html,
+        re.S,
+    )
+    if m:
+        try:
+            data = json.loads(m.group(1))
+            tracks = _find_first_track_list(data)
+        except Exception:
+            tracks = None
+
+    # 2) Fallback: buscar el array "trackList":[...] directamente en el HTML
+    if tracks is None:
+        m = re.search(r'"trackList":(\[.*?\])(?=,"|}$)', html)
+        if m:
+            try:
+                tracks = json.loads(m.group(1))
+            except Exception:
+                tracks = None
+
+    # 3) Canción suelta: el embed no tiene trackList, pero sí una entidad
+    if not tracks and data:
+        entity = _find_embed_track_entity(data)
+        if entity:
+            artists = entity.get("artists") or entity.get("subtitle") or ""
+            if isinstance(artists, list):
+                artists = ", ".join(
+                    a.get("name", "") if isinstance(a, dict) else str(a)
+                    for a in artists
+                )
+            title = (entity.get("title") or entity.get("name") or "").strip()
+            if title:
+                return [
+                    {
+                        "title": title,
+                        "artists": str(artists).strip(),
+                        "uri": entity.get("uri", ""),
+                        "duration_ms": int(entity.get("duration") or 0),
+                        "explicit": bool(entity.get("isExplicit", False)),
+                    }
+                ]
+
+    if not tracks:
+        return None
+
+    result = []
+    for track in tracks:
+        if not isinstance(track, dict):
+            continue
+        title = (track.get("title") or track.get("name") or "").strip()
+        artists = track.get("subtitle") or track.get("artists") or ""
+        if isinstance(artists, list):
+            artists = ", ".join(str(a) for a in artists)
+        artists = str(artists).strip()
+        if title:
+            result.append(
+                {
+                    "title": title,
+                    "artists": artists,
+                    "uri": track.get("uri", ""),
+                    "duration_ms": int(track.get("duration") or 0),
+                    "explicit": bool(track.get("isExplicit", False)),
+                }
+            )
+    return result or None
+
+
+def _write_spotdl_file(tracks, path: Path) -> int:
+    """Escribir un fichero .spotdl con las canciones ya resueltas.
+
+    spotdl carga los objetos Song directamente de este JSON y busca cada una
+    en YouTube Music, sin consultar la API de Spotify (evita spotapi/curl_cffi
+    y el rate limit 429). Devuelve el número de canciones escritas.
+    """
+    songs = []
+    total = len(tracks)
+    for index, track in enumerate(tracks):
+        uri = track.get("uri", "")
+        song_id = uri.rsplit(":", 1)[-1] if uri else ""
+        artists_str = (track.get("artists") or "").strip()
+        artists = [a.strip() for a in artists_str.split(", ") if a.strip()]
+        if not artists:
+            artists = ["Desconocido"]
+        duration = round((track.get("duration_ms") or 0) / 1000)
+        songs.append(
+            {
+                "name": track.get("title", ""),
+                "artists": artists,
+                "artist": artists_str or "Desconocido",
+                "genres": [],
+                "disc_number": 1,
+                "disc_count": 1,
+                "album_name": "",
+                "album_artist": artists_str or "Desconocido",
+                "duration": max(1, duration),
+                "year": 0,
+                "date": "",
+                "track_number": index + 1,
+                "tracks_count": total,
+                "song_id": song_id,
+                "explicit": bool(track.get("explicit", False)),
+                "publisher": "",
+                "url": f"https://open.spotify.com/track/{song_id}" if song_id else "",
+                "isrc": None,
+                "cover_url": None,
+                "copyright_text": None,
+            }
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(songs, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return len(songs)
+
+
+def _run_spotdl_in_process(spotdl_args, emit):
+    """Ejecutar spotdl dentro de este proceso (modo frozen).
+
+    - Redirige stdout/stderr a `emit` línea a línea (rich usa \\r).
+    - Neutraliza signal.signal (spotdl lo llama y falla fuera del hilo principal).
+    - Añade _internal/ al PATH para que yt-dlp encuentre ffmpeg/deno.
+    - Ajusta sys.argv y desactiva sys.frozen (si no, spotdl arranca su web UI).
+
+    Devuelve el código de salida de spotdl. Las excepciones inesperadas se
+    propagan al llamador.
+    """
+    import io
+    import signal as _signal
+
+    old_argv = sys.argv
+    old_stdout = sys.stdout
+    old_stderr = sys.stderr
+    old_frozen = getattr(sys, "frozen", False)
+    old_signal = _signal.signal
+
+    class _PipeWriter(io.TextIOBase):
+        def __init__(self, emit_line):
+            self._emit_line = emit_line
+            self._buf = ""
+
+        def write(self, s):
+            # Rich puede escribir con \r (barras de progreso) sin \n; tratamos
+            # ambos como separadores para que las líneas lleguen al log.
+            self._buf += s.replace("\r", "\n")
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                if line.strip():
+                    self._emit_line(line.strip())
+            return len(s)
+
+        def flush(self):
+            pass
+
+    _signal.signal = lambda *a, **kw: None
+    try:
+        # yt-dlp busca deno/ffmpeg junto al exe (sys.executable), pero en el
+        # bundle onedir están en _internal/. Añadimos _internal/ al PATH.
+        exe_dir = os.path.dirname(sys.executable)
+        internal = os.path.join(exe_dir, "_internal")
+        if os.path.isdir(internal):
+            os.environ["PATH"] = internal + os.pathsep + os.environ.get("PATH", "")
+
+        sys.argv = ["spotdl", "download"] + spotdl_args
+        sys.frozen = False  # type: ignore[attr-defined]
+        writer = _PipeWriter(emit)
+        sys.stdout = writer
+        # spotdl escribe avisos importantes (p. ej. rate limit) por stderr.
+        sys.stderr = writer
+        from spotdl.console.entry_point import entry_point as _ep
+        exit_code = 0
+        try:
+            _ep()
+        except SystemExit as exc:
+            code = exc.code
+            if isinstance(code, int):
+                exit_code = code
+            elif code is not None:
+                exit_code = 1
+        except Exception:
+            exit_code = 1
+            raise
+    finally:
+        _signal.signal = old_signal
+        sys.argv = old_argv
+        sys.stdout = old_stdout
+        sys.stderr = old_stderr
+        if old_frozen:
+            sys.frozen = True  # type: ignore[attr-defined]
+        else:
+            try:
+                del sys.frozen  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
+    return exit_code
+
+
+
 class SpotifyDownloader(customtkinter.CTk):
     def __init__(self):
         super().__init__()
@@ -81,7 +404,17 @@ class SpotifyDownloader(customtkinter.CTk):
         self.total_tracks = 0
         self.existing_mp3s = 0
         self.failed_tracks = []
+        self.last_result = None
         self.lock = threading.Lock()
+
+        # Log a fichero (diagnóstico persistente)
+        self._log_path = _app_data_dir() / "spotify-downloader.log"
+        self._log_fh = None
+        try:
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_fh = open(self._log_path, "a", encoding="utf-8", buffering=1)
+        except Exception:
+            pass
 
         # Frame contenedor con padding (evita padx en columnconfigure)
         self._content_frame = customtkinter.CTkFrame(self, fg_color="transparent")
@@ -93,6 +426,9 @@ class SpotifyDownloader(customtkinter.CTk):
         self._create_header()
         self._create_body()
         self._create_footer()
+
+        if self._log_fh:
+            self._log(f"📝 Registro: {self._log_path}")
 
         # Verificar dependencias al inicio
         self.after(100, lambda: self._check_deps())
@@ -265,6 +601,262 @@ class SpotifyDownloader(customtkinter.CTk):
         )
         deps_label.pack(side="left", padx=(8, 0))
         self.deps_label = deps_label
+
+        # Configuración de credenciales propias (opcional)
+        settings_btn = customtkinter.CTkButton(
+            footer_frame,
+            text="⚙️",
+            width=34,
+            height=26,
+            font=customtkinter.CTkFont(size=13),
+            fg_color="#2D2D2D",
+            hover_color="#3D3D3D",
+            command=self._open_settings
+        )
+        settings_btn.pack(side="right")
+
+        self.creds_label = customtkinter.CTkLabel(
+            footer_frame,
+            text="",
+            font=customtkinter.CTkFont(size=11),
+            text_color="#888"
+        )
+        self.creds_label.pack(side="right", padx=(8, 0))
+        self._update_creds_label()
+
+    def _update_creds_label(self):
+        """Actualizar el indicador de credenciales propias."""
+        cfg = _load_config()
+        if cfg.get("client_id") and cfg.get("client_secret"):
+            self.creds_label.configure(
+                text="🔑 Credenciales propias configuradas", text_color="#1DB954"
+            )
+        else:
+            self.creds_label.configure(
+                text="🔑 Modo público (sin credenciales)", text_color="#888"
+            )
+
+    def _open_settings(self):
+        """Ventana de configuración de credenciales propias (opcional)."""
+        win = customtkinter.CTkToplevel(self)
+        win.title("Configuración de Spotify")
+        win.geometry("600x540")
+        win.minsize(520, 480)
+        win.transient(self)
+        win.grab_set()
+        win.after(100, win.lift)
+
+        cfg = _load_config()
+
+        title = customtkinter.CTkLabel(
+            win,
+            text="Credenciales propias de Spotify (opcional)",
+            font=customtkinter.CTkFont(size=17, weight="bold"),
+            text_color="#1DB954"
+        )
+        title.pack(padx=20, pady=(18, 8), anchor="w")
+
+        help_text = (
+            "Por defecto la app lee la lista de canciones de la página pública "
+            "de Spotify, sin credenciales.\n\n"
+            "Configura credenciales propias si la playlist tiene más de 100 "
+            "canciones o si el modo público falla. También sirven para evitar "
+            "los límites de la app compartida.\n\n"
+            "Las playlists privadas requerirían iniciar sesión con tu cuenta "
+            "(no soportado todavía).\n\n"
+            "1. Entra en developer.spotify.com/dashboard y crea una app (gratis).\n"
+            "2. Copia el Client ID y el Client Secret.\n"
+            "3. Pégalos aquí y pulsa Guardar."
+        )
+        help_label = customtkinter.CTkLabel(
+            win,
+            text=help_text,
+            font=customtkinter.CTkFont(size=12),
+            justify="left",
+            wraplength=545,
+            text_color="#ccc"
+        )
+        help_label.pack(padx=20, pady=(0, 10), anchor="w")
+
+        link_btn = customtkinter.CTkButton(
+            win,
+            text="🌐 Abrir Spotify for Developers",
+            height=32,
+            font=customtkinter.CTkFont(size=12),
+            fg_color="#2D2D2D",
+            hover_color="#3D3D3D",
+            command=lambda: webbrowser.open("https://developer.spotify.com/dashboard")
+        )
+        link_btn.pack(padx=20, pady=(0, 14), anchor="w")
+
+        id_label = customtkinter.CTkLabel(
+            win, text="Client ID:", font=customtkinter.CTkFont(size=12, weight="bold"),
+            text_color="#ccc"
+        )
+        id_label.pack(padx=20, anchor="w")
+        id_entry = customtkinter.CTkEntry(win, height=36, font=customtkinter.CTkFont(size=12))
+        id_entry.pack(padx=20, pady=(4, 10), fill="x")
+        id_entry.insert(0, cfg.get("client_id", ""))
+
+        secret_label = customtkinter.CTkLabel(
+            win, text="Client Secret:", font=customtkinter.CTkFont(size=12, weight="bold"),
+            text_color="#ccc"
+        )
+        secret_label.pack(padx=20, anchor="w")
+        secret_entry = customtkinter.CTkEntry(
+            win, height=36, font=customtkinter.CTkFont(size=12), show="*"
+        )
+        secret_entry.pack(padx=20, pady=(4, 10), fill="x")
+        secret_entry.insert(0, cfg.get("client_secret", ""))
+
+        note = customtkinter.CTkLabel(
+            win,
+            text=f"Se guardan solo en este ordenador: {_app_data_dir() / 'config.json'}",
+            font=customtkinter.CTkFont(size=10),
+            text_color="#777",
+            wraplength=545,
+            justify="left"
+        )
+        note.pack(padx=20, pady=(0, 12), anchor="w")
+
+        buttons = customtkinter.CTkFrame(win, fg_color="transparent")
+        buttons.pack(padx=20, pady=(0, 18), fill="x")
+
+        def save_creds():
+            cid = id_entry.get().strip()
+            csec = secret_entry.get().strip()
+            if not cid or not csec:
+                messagebox.showwarning(
+                    "Configuración",
+                    "Rellena el Client ID y el Client Secret, o pulsa Borrar.",
+                    parent=win
+                )
+                return
+            _save_config({"client_id": cid, "client_secret": csec})
+            self._update_creds_label()
+            self._log("🔑 Credenciales propias guardadas")
+            messagebox.showinfo(
+                "Configuración",
+                "Credenciales guardadas. Se usarán en la próxima descarga.",
+                parent=win
+            )
+            win.destroy()
+
+        def clear_creds():
+            if not messagebox.askyesno(
+                "Configuración", "¿Borrar las credenciales guardadas?", parent=win
+            ):
+                return
+            try:
+                (_app_data_dir() / "config.json").unlink()
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                messagebox.showerror("Configuración", f"No se pudo borrar: {e}", parent=win)
+                return
+            self._update_creds_label()
+            self._log("🔑 Credenciales propias borradas")
+            id_entry.delete(0, "end")
+            secret_entry.delete(0, "end")
+
+        test_btn = customtkinter.CTkButton(
+            buttons,
+            text="Probar",
+            width=90,
+            height=34,
+            font=customtkinter.CTkFont(size=12),
+            fg_color="#2D2D2D",
+            hover_color="#3D3D3D"
+        )
+        test_btn.pack(side="left")
+
+        def test_creds():
+            cid = id_entry.get().strip()
+            csec = secret_entry.get().strip()
+            if not cid or not csec:
+                messagebox.showwarning(
+                    "Configuración", "Rellena el Client ID y el Client Secret.", parent=win
+                )
+                return
+            test_btn.configure(state="disabled", text="⏳ Probando...")
+
+            def worker():
+                ok = False
+                msg = ""
+                try:
+                    auth = base64.b64encode(f"{cid}:{csec}".encode()).decode()
+                    req = urllib.request.Request(
+                        "https://accounts.spotify.com/api/token",
+                        data=b"grant_type=client_credentials",
+                        headers={"Authorization": f"Basic {auth}"},
+                        method="POST",
+                    )
+                    ctx = ssl.create_default_context()
+                    try:
+                        import certifi
+                        ctx = ssl.create_default_context(cafile=certifi.where())
+                    except ImportError:
+                        pass
+                    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+                        ok = r.status == 200
+                        msg = "Credenciales válidas ✅" if ok else f"HTTP {r.status}"
+                except urllib.error.HTTPError as e:
+                    msg = (
+                        f"Error HTTP {e.code}. Revisa el Client ID/Secret "
+                        "o el estado de la app en el dashboard."
+                    )
+                except Exception as e:
+                    msg = f"Error de conexión: {e}"
+
+                def done():
+                    test_btn.configure(state="normal", text="Probar")
+                    if ok:
+                        messagebox.showinfo("Prueba de credenciales", msg, parent=win)
+                    else:
+                        messagebox.showerror("Prueba de credenciales", msg, parent=win)
+
+                self.after(0, done)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        test_btn.configure(command=test_creds)
+
+        save_btn = customtkinter.CTkButton(
+            buttons,
+            text="Guardar",
+            width=100,
+            height=34,
+            font=customtkinter.CTkFont(size=12, weight="bold"),
+            fg_color="#1DB954",
+            hover_color="#158A3E",
+            command=save_creds
+        )
+        save_btn.pack(side="right")
+
+        clear_btn = customtkinter.CTkButton(
+            buttons,
+            text="Borrar",
+            width=90,
+            height=34,
+            font=customtkinter.CTkFont(size=12),
+            fg_color="#2D2D2D",
+            hover_color="#3D3D3D",
+            command=clear_creds
+        )
+        clear_btn.pack(side="right", padx=(0, 8))
+
+        close_btn = customtkinter.CTkButton(
+            buttons,
+            text="Cerrar",
+            width=90,
+            height=34,
+            font=customtkinter.CTkFont(size=12),
+            fg_color="#2D2D2D",
+            hover_color="#3D3D3D",
+            command=win.destroy
+        )
+        close_btn.pack(side="right", padx=(0, 8))
+
 
     # ── Directorio ──
     def _browse_directory(self):
@@ -618,12 +1210,53 @@ class SpotifyDownloader(customtkinter.CTk):
         """Worker en hilo secundario que ejecuta spotdl."""
         # Contar MP3s existentes ANTES de empezar (para el resumen final)
         existing_at_start = self._count_existing_mp3s(output_dir)
+        spotdl_file_path = None
         try:
-            # Intentar obtener el número de tracks (en hilo secundario)
+            cfg = _load_config()
+            client_id = (cfg.get("client_id") or "").strip()
+            client_secret = (cfg.get("client_secret") or "").strip()
+            use_own_creds = bool(client_id and client_secret)
+
+            # Obtener la lista de canciones. Preferimos el embed público (sin
+            # credenciales) porque la app compartida de spotdl sufre rate limit
+            # 429 QUOTA_EXCEEDED con Retry-After de 24 h en --use-official-api.
             self._log("🔍 Obteniendo información de la playlist...")
-            self.total_tracks = self._get_spotify_track_count(url)
+            embed_tracks = None
+            try:
+                self._log("   Leyendo la lista pública de Spotify...")
+                embed_tracks = _get_embed_tracks(url)
+            except Exception as e:
+                self._log(f"   ⚠️ No se pudo leer la lista pública: {e}")
+
+            if not use_own_creds:
+                if embed_tracks:
+                    self.total_tracks = len(embed_tracks)
+                    self._log(f"   Canciones detectadas: {self.total_tracks}")
+                    if len(embed_tracks) >= 100:
+                        self._log("   ⚠️ El modo público muestra como máximo 100 canciones.")
+                        self._log("      Para playlists más grandes, configura credenciales propias (⚙️).")
+                else:
+                    # Sin credenciales NO caemos en --use-official-api: la app
+                    # compartida de spotdl puede tardar 24 h en reintentar.
+                    self._log("   ❌ No se pudo leer la lista pública de esta URL.")
+                    self._log("      Si tiene más de 100 canciones o el modo público falla,")
+                    self._log("      configura credenciales propias con el botón ⚙️.")
+                    self._download_finished(False, "No se pudo leer la playlist")
+                    return
+            else:
+                self._log("   🔑 Credenciales propias disponibles")
+                # Con credenciales, si el embed toca el límite de 100 usamos la
+                # API oficial para no dejar canciones fuera.
+                if embed_tracks and len(embed_tracks) < 100:
+                    self.total_tracks = len(embed_tracks)
+                    self._log(f"   Canciones detectadas: {self.total_tracks}")
+                else:
+                    embed_tracks = None
+                    self._log("   Consultando la API oficial de Spotify...")
+                    self.total_tracks = self._get_spotify_track_count(url)
+
             if self.total_tracks:
-                self._log(f"   Playlist detectada: ~{self.total_tracks} canciones")
+                self._log(f"   Canciones a procesar: {self.total_tracks}")
 
             # Instalar dependencias si faltan
             deps_status = self._get_deps_status()
@@ -676,102 +1309,65 @@ class SpotifyDownloader(customtkinter.CTk):
             if ffmpeg_path:
                 extra_args += ["--ffmpeg", ffmpeg_path]
 
-            # Args de spotdl (comunes a ambos modos)
-            # spotdl 4.x: no hay opción --output-dir; el directorio de salida se
-            # obtiene del prefijo de ruta en --output (todo lo anterior a la plantilla).
-            spotdl_args = [
-                clean_url,
+            # Si tenemos la lista del embed público, generamos un fichero
+            # .spotdl con las canciones ya resueltas. spotdl lo carga sin
+            # consultar Spotify: busca cada una directamente en YouTube Music.
+            # (Las búsquedas de texto harían que spotdl llamara a spotapi y se
+            # colgara con curl_cffi, o diera 429 con la app compartida.)
+            if embed_tracks:
+                spotdl_file_path = (
+                    Path(tempfile.gettempdir()) / "spotify-downloader-tracks.spotdl"
+                )
+                written = _write_spotdl_file(embed_tracks, spotdl_file_path)
+                base_args = [str(spotdl_file_path)]
+                self._log(
+                    f"   🔎 {written} canciones preparadas para YouTube Music"
+                )
+            else:
+                base_args = [clean_url]
+
+            spotdl_args = base_args + [
                 "--audio", "youtube-music",
                 "--format", "mp3",
                 "--headless",
                 "--simple-tui",
                 "--respect-skip-file",
-                "--use-official-api",
                 "--output", os.path.join(output_dir, "{artist} - {title}"),
             ] + extra_args
+
+            # La API oficial solo se usa si no hay lista del embed (más de 100
+            # canciones o fallo del modo público).
+            if not embed_tracks:
+                spotdl_args += ["--use-official-api"]
+                if use_own_creds:
+                    spotdl_args += [
+                        "--client-id", client_id,
+                        "--client-secret", client_secret,
+                    ]
 
             # Guardar todas las líneas de spotdl para el resumen final
             self._spotdl_lines = []
 
             if use_module:
                 # ── Modo frozen: ejecutar spotdl en proceso ──
-                # Redirigimos stdout/stderr a un pipe que lee este hilo,
-                # igual que con el subprocess.
-                import io
                 import queue as _queue
 
                 self._log("=" * 60)
                 out_queue: "_queue.Queue" = _queue.Queue()
+                spotdl_exit_code = 1
 
                 def _run_spotdl():
                     """Ejecuta spotdl en proceso capturando su salida."""
-                    old_argv = sys.argv
-                    old_stdout = sys.stdout
-                    old_frozen = getattr(sys, "frozen", False)
-                    # signal.signal() solo funciona en el hilo principal; spotdl
-                    # lo llama internamente, así que lo parcheamos a no-op.
-                    import signal as _signal
-                    old_signal = _signal.signal
-                    _signal.signal = lambda *a, **kw: None
-
-                    # En Windows, spotdl usa ProactorEventLoop (IOCP) que puede
-                    # colgarse en hilos secundarios sin consola. Forzamos
-                    # SelectorEventLoop, que funciona igual en todos los SOs.
-                    import asyncio as _asyncio
-
-                    def _force_selector(*a, **kw):
-                        return _asyncio.SelectorEventLoop()
-
-                    old_proactor = getattr(_asyncio, "ProactorEventLoop", None)
-                    _asyncio.ProactorEventLoop = _force_selector
-
+                    nonlocal spotdl_exit_code
                     try:
-                        # yt-dlp busca deno/ffmpeg junto al exe (sys.executable),
-                        # pero en el bundle onedir están en _internal/. Añadimos
-                        # _internal/ al PATH para que los encuentre.
-                        import os as _os
-                        _exe_dir = _os.path.dirname(sys.executable)
-                        _internal = _os.path.join(_exe_dir, "_internal")
-                        if _os.path.isdir(_internal):
-                            _os.environ["PATH"] = (
-                                _internal + _os.pathsep + _os.environ.get("PATH", "")
-                            )
-
-                        # "download" explícito como operación (si no, spotdl en
-                        # modo frozen asume que quiere la web UI).
-                        # Además neutralizamos sys.frozen: entry_point() llama a
-                        # is_executable() y, si está frozen, arranca el servidor
-                        # web de spotdl en vez de descargar.
-                        sys.argv = ["spotdl", "download"] + spotdl_args
-                        sys.frozen = False  # type: ignore[attr-defined]
-                        self._log(f"   ▶ Ejecutando spotdl en proceso con args: {sys.argv[1:]}")
-                        # Rich (la consola de spotdl) escribe a sys.stdout;
-                        # lo redirigimos a un objeto que empuje líneas a la cola.
-                        class _PipeWriter(io.TextIOBase):
-                            def __init__(self, q):
-                                self._q = q
-                                self._buf = ""
-                            def write(self, s):
-                                # Rich puede escribir con \r (barras de progreso)
-                                # sin \n; tratamos ambos como separadores para
-                                # que las líneas lleguen al log aunque rich no
-                                # detecte terminal.
-                                self._buf += s.replace("\r", "\n")
-                                while "\n" in self._buf:
-                                    line, self._buf = self._buf.split("\n", 1)
-                                    if line.strip():
-                                        self._q.put(line.strip())
-                                return len(s)
-                            def flush(self):
-                                pass
-                        sys.stdout = _PipeWriter(out_queue)
-                        from spotdl.console.entry_point import entry_point as _ep
-                        try:
-                            _ep()
-                        except SystemExit:
-                            pass
+                        self._log(
+                            f"   ▶ Ejecutando spotdl en proceso con args: {spotdl_args}"
+                        )
+                        spotdl_exit_code = _run_spotdl_in_process(
+                            spotdl_args, out_queue.put
+                        )
                     except Exception as exc:
-                        # Capturar cualquier excepción del hilo y mostrarla en el log,
+                        # Capturar cualquier excepción y mostrarla en el log,
                         # si no se pierde en silencio.
                         import traceback
                         detail = str(exc)
@@ -780,18 +1376,6 @@ class SpotifyDownloader(customtkinter.CTk):
                         self._log(f"   ❌ Error en spotdl: {detail}")
                         self._log(traceback.format_exc())
                     finally:
-                        _signal.signal = old_signal
-                        if old_proactor is not None:
-                            _asyncio.ProactorEventLoop = old_proactor
-                        sys.argv = old_argv
-                        sys.stdout = old_stdout
-                        if old_frozen:
-                            sys.frozen = True  # type: ignore[attr-defined]
-                        else:
-                            try:
-                                del sys.frozen  # type: ignore[attr-defined]
-                            except AttributeError:
-                                pass
                         out_queue.put(None)  # señal de fin
 
                 # NO daemon=True: el hilo debe vivir hasta que spotdl termine,
@@ -826,7 +1410,7 @@ class SpotifyDownloader(customtkinter.CTk):
                     _last_line_time = _time.time()
                     self._process_spotdl_line(line, output_dir)
 
-                returncode = 0
+                returncode = spotdl_exit_code
             else:
                 # ── Modo script: ejecutar spotdl como subprocess ──
                 cmd = [spotdl_path] + spotdl_args
@@ -890,6 +1474,11 @@ class SpotifyDownloader(customtkinter.CTk):
             self._log(f"\n❌ Error: {e}")
             self._download_finished(False, str(e))
         finally:
+            if spotdl_file_path:
+                try:
+                    Path(spotdl_file_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
             self.download_process = None
             self.is_downloading = False
 
@@ -929,6 +1518,7 @@ class SpotifyDownloader(customtkinter.CTk):
 
     def _download_finished(self, success, message):
         """Callback cuando termina la descarga."""
+        self.last_result = (bool(success), message)
         self.is_downloading = False
         self.download_process = None
         self._update_progress(1.0 if success else self.progress_bar.get())
@@ -977,6 +1567,7 @@ class SpotifyDownloader(customtkinter.CTk):
         # Resetear estado y desactivar botón INMEDIATAMENTE
         self.is_downloading = True
         self.mp3_count = 0
+        self.total_tracks = 0
         self.failed_tracks = []
 
         # Escanear MP3s ya existentes en la carpeta (reanudación)
@@ -1007,7 +1598,17 @@ class SpotifyDownloader(customtkinter.CTk):
         self.download_thread.start()
 
     def _log(self, message):
-        """Escribir en el log de la UI."""
+        """Escribir en el log de la UI y en el fichero de registro."""
+        if self._log_fh:
+            try:
+                with self.lock:
+                    self._log_fh.write(
+                        time.strftime("[%H:%M:%S] ") + str(message) + "\n"
+                    )
+                    self._log_fh.flush()
+            except Exception:
+                pass
+
         def append():
             self.log_text.configure(state="normal")
             self.log_text.insert("end", message + "\n")
@@ -1022,7 +1623,123 @@ class SpotifyDownloader(customtkinter.CTk):
         self.after(0, update)
 
 
+def _run_cli_download(spotdl_file, output_dir, log_file):
+    """Modo CLI oculto para probar el bundle frozen sin GUI.
+
+    Uso: SpotifyDownloader.exe --run-spotdl-cli <tracks.spotdl> <out_dir> <log>
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg and getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        for base in (exe_dir, os.path.join(exe_dir, "_internal")):
+            candidate = os.path.join(
+                base, "ffmpeg.exe" if IS_WINDOWS else "ffmpeg"
+            )
+            if os.path.isfile(candidate):
+                ffmpeg = candidate
+                break
+
+    args = [
+        spotdl_file,
+        "--audio", "youtube-music",
+        "--format", "mp3",
+        "--headless",
+        "--simple-tui",
+        "--respect-skip-file",
+        "--output", os.path.join(output_dir, "{artist} - {title}"),
+    ]
+    if ffmpeg:
+        args += ["--ffmpeg", ffmpeg]
+
+    with open(log_file, "w", encoding="utf-8", buffering=1) as fh:
+        def emit(line):
+            fh.write(line + "\n")
+
+        emit(f"__ARGS__ {args}")
+        try:
+            code = _run_spotdl_in_process(args, emit)
+            emit(f"__EXIT__ {code}")
+        except Exception as exc:
+            import traceback
+            emit(f"__EXIT__ 1 {exc}")
+            emit(traceback.format_exc())
+
+
+def _run_download_cli(url, output_dir, log_file):
+    """Modo oculto para probar la descarga completa del bundle frozen.
+
+    Uso: SpotifyDownloader.exe --run-download-cli <url> <out_dir> <log>
+    """
+    import time as _time
+
+    app = SpotifyDownloader()
+    app.withdraw()
+
+    try:
+        if app._log_fh:
+            app._log_fh.close()
+    except Exception:
+        pass
+    fh = open(log_file, "w", encoding="utf-8", buffering=1)
+    app._log_fh = fh
+    app._log_path = Path(log_file)
+
+    def start():
+        app.is_downloading = True
+        app.download_thread = threading.Thread(
+            target=app._download_worker,
+            args=(url, output_dir),
+            daemon=True,
+        )
+        app.download_thread.start()
+        app.after(300, poll)
+
+    def poll():
+        # mainloop sigue vivo: los self.after del worker funcionan como en la app
+        if app.is_downloading:
+            app.after(300, poll)
+            return
+        fh.write(f"__RESULT__ {app.last_result}\n")
+        fh.flush()
+        app.after(0, app.quit)
+
+    app.after(200, start)
+    deadline = _time.time() + 1800
+
+    def hard_timeout():
+        if _time.time() >= deadline and app.is_downloading:
+            fh.write("__RESULT__ TIMEOUT\n")
+            fh.flush()
+            app.quit()
+        elif app.is_downloading:
+            app.after(1000, hard_timeout)
+
+    app.after(1000, hard_timeout)
+    app.mainloop()
+
+    try:
+        app.destroy()
+    except Exception:
+        pass
+    try:
+        fh.close()
+    except Exception:
+        pass
+
+
 def main():
+    # Modos ocultos para probar el runner dentro del .exe frozen:
+    #   SpotifyDownloader.exe --run-spotdl-cli <tracks.spotdl> <out_dir> <log>
+    #   SpotifyDownloader.exe --run-download-cli <url> <out_dir> <log>
+    if len(sys.argv) >= 5 and sys.argv[1] == "--run-spotdl-cli":
+        _run_cli_download(sys.argv[2], sys.argv[3], sys.argv[4])
+        return
+    if len(sys.argv) >= 5 and sys.argv[1] == "--run-download-cli":
+        _run_download_cli(sys.argv[2], sys.argv[3], sys.argv[4])
+        return
+
     app = SpotifyDownloader()
     app.mainloop()
 

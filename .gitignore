@@ -5,3 +5,14 @@ dist_*/
 .DS_Store
 __pycache__/
 *.pyc
+.test-tools/
+.test-output/
+test-output/
+test-output2/
+test-cli-output/
+test-download-*/
+/ffmpeg.exe
+/deno.exe
+/spotdl.exe
+/ffmpeg.zip
+/deno.zip
