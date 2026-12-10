@@ -1,0 +1,76 @@
+name: Build Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-linux.yml"
+      - "scripts/build-linux.sh"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-linux
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias del sistema (tkinter + xvfb)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Comprobar tkinter
+        run: python3 -c "import tkinter; print('tkinter OK', tkinter.TkVersion)"
+
+      - name: Dependencias Python
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install customtkinter spotdl yt-dlp certifi spotipy pyinstaller
+
+      - name: Instalar deno (igual que hace la app)
+        run: |
+          curl -fsSL https://deno.land/install.sh | sh
+          echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
+
+      - name: Construir tar.gz
+        run: bash scripts/build-linux.sh
+
+      - name: Probar descarga completa (CLI oculto + xvfb)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/dl /tmp/dl.log
+          mkdir -p /tmp/dl
+          xvfb-run -a ./dist/SpotifyDownloader/SpotifyDownloader \
+            --run-download-cli "https://open.spotify.com/track/1EC0JRoSi9YL5zExd3Euc3" \
+            /tmp/dl /tmp/dl.log
+          echo "----- log -----"
+          cat /tmp/dl.log
+          echo "----- ficheros -----"
+          ls -l /tmp/dl
+          grep "__RESULT__ (True" /tmp/dl.log
+          test -n "$(ls /tmp/dl/*.mp3)"
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotifyDownloader-Linux
+          path: dist/SpotifyDownloader-Linux.tar.gz
+
+      - name: Adjuntar al release v1.0.0
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v1.0.0 dist/SpotifyDownloader-Linux.tar.gz \
+            --clobber --repo "${{ github.repository }}"
