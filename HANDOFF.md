@@ -1,7 +1,8 @@
 # Handoff — Spotify Downloader (customtkinter)
 
 > Actualizado el 10 de diciembre de 2026.
-> Windows está **resuelto y verificado** en el `.exe` empaquetado final.
+> **Windows, macOS (Apple Silicon) y Linux (x86_64) verificados y publicados**
+> en el release `v1.0.0`.
 
 ## Estado actual
 
@@ -28,6 +29,44 @@
 - **Limitación importante**: sin credenciales propias, el embed público solo
   expone **100 canciones** por playlist/álbum. Para listas mayores hay que
   configurar credenciales de app con el botón ⚙️.
+
+### macOS (Apple Silicon)
+
+- **DMG publicado**: `SpotifyDownloader-macOS.dmg` (~74 MB), SHA256
+  `0aff4b6912d6d02494ad6abc58a8ff8c96b04116c3d99f5d71f315a00eaf9184`.
+- Incluye **ffmpeg 6.0 estático dentro de la app** (`Contents/MacOS/ffmpeg`):
+  no hace falta Homebrew ni instalar nada. spotdl y yt-dlp van embebidos; deno
+  se descarga solo la primera vez.
+- **Probado end-to-end** en MacBook Pro M1 Pro (32 GB, macOS 27.2.1): con el
+  PATH sin ffmpeg del sistema, `--run-download-cli` descargó 1 canción real
+  (Los Ronaldos), generó un MP3 válido (4:14, 48 kHz) y metadatos incrustados.
+- La app no está firmada: primera apertura con clic derecho → Abrir; si dice
+  "dañada", `xattr -cr /Applications/SpotifyDownloader.app`.
+- Solo **Apple Silicon** (M1+). No hay build para Mac Intel.
+
+### Linux (x86_64)
+
+- **Asset publicado**: `SpotifyDownloader-Linux.tar.gz` (~100 MB), SHA256
+  `cb1f0c050bc6941f4676b614fc49aabbf8abd84b3fab2b8d3b76ef543b7bfc0c`.
+- Compilado en **Ubuntu 22.04** vía GitHub Actions (`--onedir`) con ffmpeg
+  estático x64 dentro (`SpotifyDownloader/ffmpeg`) y `LEEME.txt`.
+- **Test automático en CI** con `xvfb-run`: verifica que la app arranca, lee el
+  embed, genera el `.spotdl`, invoca spotdl, reintenta con YouTube y termina
+  con `__RESULT__`.
+- Requisitos: Linux x86_64 con **glibc 2.35+** (Ubuntu 22.04+, Debian 12+,
+  Fedora 36+, Mint 21+…), entorno gráfico X11/Wayland. No va en Alpine/musl ni
+  en ARM.
+- **Limitación del CI**: YouTube bloquea las IPs de datacenter de los runners
+  ("Sign in to confirm you're not a bot"). La descarga real de audio no se
+  pudo validar en CI; sí en macOS con el mismo código. La app se comportó bien:
+  reintentó con YouTube y reportó `0 nuevas, 1 pendientes`.
+
+### Release v1.0.0
+
+- Adjunta los **tres assets**: `SpotifyDownloader-Windows.zip` (154 MB),
+  `SpotifyDownloader-macOS.dmg` (76 MB) y `SpotifyDownloader-Linux.tar.gz`
+  (100 MB).
+- Título del release: "Spotify Downloader 1.0.0 (Windows + macOS + Linux)".
 
 ## Arreglos de la sesión del 10 de diciembre
 
@@ -157,7 +196,8 @@ Con `py-spy` y captura de `stderr` se confirmó:
 ### Modo con credenciales propias (opcional)
 
 - Botón ⚙️ en el pie de la ventana.
-- Se guardan en `%APPDATA%\SpotifyDownloader\config.json`:
+- Se guardan en `config.json` dentro de la carpeta de datos de la app (ver
+  "Limitaciones y notas" para la ruta de cada SO):
   `{"client_id": "...", "client_secret": "..."}`.
 - Se usan si la playlist tiene más de 100 canciones o el embed falla. En ese
   caso spotdl recibe la URL + `--use-official-api`
@@ -171,8 +211,8 @@ Con `py-spy` y captura de `stderr` se confirmó:
 
 ### Log de diagnóstico
 
-- Todo se escribe en `%APPDATA%\SpotifyDownloader\spotify-downloader.log`
-  (UTF-8, con hora).
+- Todo se escribe en `spotify-downloader.log` dentro de la carpeta de datos de
+  la app (UTF-8, con hora; ruta por SO en "Limitaciones y notas").
 - También se captura `stderr` de spotdl, no solo `stdout` (el aviso 429 salía
   por stderr y antes no llegaba al log).
 
@@ -219,6 +259,54 @@ $spotdl = "$env:LOCALAPPDATA\Programs\Python\Python311\Scripts\spotdl.exe"
   Si se construye con CLI, restaurarlo con `git checkout -- SpotifyDownloader.spec`.
   El workflow de Windows no usa ese spec.
 
+## Build macOS (probado)
+
+Script: `scripts/build-macos.sh` (genera `~/SpotifyDownloader-Mac.dmg`).
+
+1. PyInstaller `--onefile` con `--collect-all spotdl pykakasi curl_cffi spotapi
+   spotipy`, `--collect-data ytmusicapi` y `--hidden-import certifi`.
+2. Descarga `ffmpeg-darwin-arm64` estático de ffmpeg-static (b6.1.1) y lo copia
+   en `SpotifyDownloader.app/Contents/MacOS/ffmpeg`.
+3. Monta el `.app` (Info.plist, `LSMinimumSystemVersion` 11.0), añade
+   `LEEME.txt` + `LICENSE-ffmpeg.txt` y crea el DMG con `hdiutil`.
+
+Detalles clave:
+
+- `_find_binary()` en frozen busca junto a `sys.executable` → encuentra el
+  ffmpeg del bundle **antes** de caer en el PATH.
+- **Bug corregido**: sin `--collect-all pykakasi` el bundle fallaba con
+  `FileNotFoundError: .../pykakasi/data/kanwadict4.db`. Se detectó con
+  `--run-download-cli` (la prueba de humo imprescindible antes de publicar).
+- `_find_binary()` ahora incluye `~/.deno/bin` (donde el instalador oficial de
+  deno deja el binario). Antes: la app lo instalaba pero no lo encontraba.
+- `_run_spotdl_in_process()` añade al PATH: carpeta del ejecutable,
+  `_internal` (Windows), `~/.deno/bin`, `~/.local/bin`, `/opt/homebrew/bin` y
+  `/usr/local/bin`. Así yt-dlp/spotdl encuentran ffmpeg y deno aunque el `.app`
+  se haya abierto desde Finder (PATH mínimo).
+
+## Build Linux (probado en CI)
+
+Script: `scripts/build-linux.sh` (genera
+`dist/SpotifyDownloader-Linux.tar.gz`).
+
+1. PyInstaller `--onedir` con los mismos `--collect-*` que Windows/macOS.
+2. Descarga `ffmpeg-linux-x64` estático (ffmpeg-static b6.1.1) a
+   `dist/SpotifyDownloader/ffmpeg` + `LICENSE-ffmpeg.txt`.
+3. Añade `LEEME.txt` y empaqueta con `tar -czf`.
+
+Workflow `.github/workflows/build-linux.yml` (runs-on `ubuntu-22.04`):
+
+- Instala `python3-tk` y `xvfb`, Python 3.11, deps pip y deno (como lo
+  instalaría la app).
+- Compila y **prueba el flujo completo**:
+  `xvfb-run -a ... --run-download-cli <canción> /tmp/dl /tmp/dl.log`; exige
+  `Processing query`, `Searching for song` y `__RESULT__` en el log. La
+  descarga real se intenta como mejor esfuerzo (YouTube puede bloquear la IP).
+- Si todo pasa, adjunta el tar.gz al release con
+  `gh release upload v1.0.0 ... --clobber`.
+- glibc del runner = 2.35 → compatible con Ubuntu 22.04+, Debian 12+,
+  Fedora 36+, etc. No va en Alpine/musl ni en ARM.
+
 ## Modos ocultos de diagnóstico (para futuras pruebas)
 
 El `.exe` (y `main.py`) aceptan dos modos que no abren la GUI normal:
@@ -249,6 +337,10 @@ Sirven para validar el bundle sin depender de la interfaz.
 | Álbum Elbow de 11 canciones en `.exe` frozen | **11/11**, `__RESULT__ (True, ...)` |
 | Ventanas de consola durante la descarga frozen | **0 ventanas nuevas** (monitor Win32) |
 | ZIP final extraído en ruta con espacios | 1 MP3 válido, exit 0 |
+| macOS DMG: descarga real sin ffmpeg del sistema | 1 MP3 (Los Ronaldos, 254,88 s, 4,2 MB), `__RESULT__ (True, ...)` |
+| macOS DMG: embed de la playlist de 57 | 57 canciones |
+| Linux CI (Ubuntu 22.04, xvfb): arranque + flujo completo | OK (`Processing query`, `Searching for song`, `__RESULT__`) |
+| Linux CI: descarga real | Bloqueada por YouTube ("not a bot", IP de datacenter) |
 | `py_compile main.py` | OK |
 
 No se ha esperado a descargar las 57 canciones de la playlist grande para no
@@ -259,7 +351,7 @@ del álbum de 11 en Python y en el `.exe` final.
 
 | Zona | Función / sección | Qué hace |
 |------|-------------------|----------|
-| ~64 | `_app_data_dir`, `_load_config`, `_save_config` | Configuración en `%APPDATA%` |
+| ~64 | `_app_data_dir`, `_load_config`, `_save_config` | Configuración por SO (`%APPDATA%`, `~/Library/Application Support`, `$XDG_CONFIG_HOME`) |
 | ~93 | `_spotify_http_get` | GET con User-Agent, certifi y timeout |
 | ~116 | `_extract_spotify_entity` | URL/URI → `(playlist\|album\|track, id)` |
 | ~133 | `_find_first_track_list`, `_find_embed_track_entity` | Extraer tracks del JSON del embed |
@@ -287,8 +379,12 @@ del álbum de 11 en Python y en el `.exe` final.
   `spotipy`, `--collect-data ytmusicapi` y `certifi`.
 - El artifact del CI caduca y requiere cuenta de GitHub. Para descarga pública
   se publica el ZIP validado como **asset de la Release** `v1.0.0`.
-- (Opcional, futuro) añadir un smoke test al workflow con `--run-download-cli`
-  y adjuntar el ZIP a la release automáticamente.
+- `.github/workflows/build-linux.yml` compila en `ubuntu-22.04` (glibc 2.35),
+  prueba el flujo completo con `xvfb-run` y adjunta el tar.gz al release
+  `v1.0.0` con `gh release upload --clobber`. Solo se dispara con cambios en el
+  propio workflow/script o `workflow_dispatch`; **no** con cambios en `main.py`.
+- (Opcional, futuro) añadir un smoke test al workflow de Windows con
+  `--run-download-cli` y adjuntar el ZIP a la release automáticamente.
 
 ## Limitaciones y notas
 
@@ -298,24 +394,39 @@ del álbum de 11 en Python y en el `.exe` final.
 - El `.exe` no está firmado: Windows SmartScreen puede avisar la primera vez.
 - El bundle es `--onedir`: hay que conservar la carpeta `_internal/` junto al
   `.exe`. No distribuir el `.exe` suelto.
-- `%APPDATA%\SpotifyDownloader\config.json` guarda credenciales en claro (es
-  configuración local del usuario; no se sube a Git).
+- Configuración y log por SO (guardan credenciales en claro; es configuración
+  local del usuario, no se sube a Git):
+  - Windows: `%APPDATA%\SpotifyDownloader\{config.json,spotify-downloader.log}`
+  - macOS: `~/Library/Application Support/SpotifyDownloader/…`
+  - Linux: `~/.config/spotify-downloader/…` (o `$XDG_CONFIG_HOME`)
 - El log puede crecer; no hay rotación.
-- macOS: los cambios son multiplataforma, pero **no se han vuelto a probar en
-  Mac** en esta sesión. El DMG usa su spec y su flujo propios; validar antes de
-  publicarlo.
+- **macOS probado end-to-end** en el MacBook Pro M1 Pro del usuario con el DMG
+  publicado: ffmpeg del bundle, sin ffmpeg del sistema en el PATH.
+- **Linux probado en CI** (Ubuntu 22.04, xvfb): arranque, embed, `.spotdl`,
+  spotdl y reintento. La descarga real de audio no se pudo validar desde el
+  runner porque YouTube bloquea IPs de datacenter ("Sign in to confirm you're
+  not a bot"); no es un fallo de la app. Pendiente una prueba en una máquina
+  Linux real (WSL2, VM o Live USB) por si acaso.
+- Linux requiere **x86_64 + glibc 2.35+** y entorno gráfico; no va en
+  Alpine/musl ni en ARM.
+- macOS es solo **Apple Silicon**; Linux solo **x86_64**.
 - La app no tiene botón de cancelar durante una descarga; si se cierra la
   ventana, el hilo interno no daemon puede mantener el proceso vivo hasta que
   spotdl termine. Usar el Administrador de tareas si hiciera falta.
 
 ## Próximos pasos
 
-1. (Hecho) Commit/push de `main.py`, `README.md`, `HANDOFF.md` y `.gitignore`.
-2. (Hecho) Release `v1.0.0` con el ZIP adjunto como asset público.
-3. (Hecho) Descarga del asset sin autenticación verificada (HTTP 200).
-4. (Diferido) Probar el flujo nuevo en macOS y regenerar el DMG.
-5. (Opcional) Smoke test y adjunto automático del ZIP en el workflow.
-6. Revocar el token clásico de GitHub usado para publicar.
+1. (Hecho) Commit/push del código, README y HANDOFF.
+2. (Hecho) Release `v1.0.0` con los tres assets públicos: ZIP Windows, DMG
+   macOS y tar.gz Linux, con SHA256 en las notas.
+3. (Hecho) macOS: DMG reconstruido y probado end-to-end (descarga real).
+4. (Hecho) Linux: build + workflow CI verdes, tar.gz adjunto al release.
+5. (Opcional) Probar el tar.gz en un Linux real (WSL2, VM o Live USB) y
+   confirmar una descarga de audio completa.
+6. (Opcional) Smoke test y adjunto automático del ZIP en el workflow Windows.
+7. (Opcional) Revocar tokens clásicos antiguos de GitHub; `gh` usa keyring.
+8. Antes de tocar `main.py`: recordar que `build-linux.yml` no se dispara con
+   cambios de código; lanzarlo con `workflow_dispatch` si se quiere regenerar.
 
 ## Historial resumido de errores
 
@@ -337,10 +448,16 @@ del álbum de 11 en Python y en el `.exe` final.
 | 14 | Canciones restringidas por edad no se bajaban | Reintento automático con `--audio youtube` |
 | 15 | Una ventana negra por cada MP3 | `CREATE_NO_WINDOW` en subprocess/asyncio |
 | 16 | Faltaban canciones sin aviso claro | Resumen basado en MP3 reales + lista de pendientes |
+| 17 | macOS: `FileNotFoundError: …/pykakasi/data/kanwadict4.db` en el bundle | `--collect-all pykakasi` en el build |
+| 18 | deno se instalaba pero la app no lo encontraba en frozen | Añadir `~/.deno/bin` a `_find_binary()` y al PATH de spotdl |
+| 19 | Linux CI: YouTube pide login ("not a bot") y no descarga | IP de datacenter; el flujo y el reintento se verifican igualmente (aviso `::warning::`) |
 
 ## Contexto del usuario
 
-- PC Windows: `C:/Users/Perik/Desktop/mp3 prueba` (carpeta de descarga).
+- PC Windows (ThinkPad L15 Gen 2, i5-1135G7, 32 GB):
+  `C:/Users/Perik/Desktop/mp3 prueba` (carpeta de descarga).
+- Mac: MacBook Pro M1 Pro, 10 CPU / 16 GPU, 32 GB, macOS 27.2.1; solo Apple
+  Silicon. Compila y prueba ahí los builds macOS.
 - Playlist de prueba: `https://open.spotify.com/playlist/7hL20xnuyKseElZk3g7Dgy`
   (57 canciones actualmente).
 - Álbum de prueba del bug: `https://open.spotify.com/album/25KJ3Be6nm3mvFOOKZU2TE`
