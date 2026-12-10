@@ -2,7 +2,7 @@
 
 Aplicación de escritorio con interfaz gráfica para **descargar playlists, álbumes
 y canciones públicas de Spotify como MP3**, usando YouTube Music como fuente de
-audio. Funciona en **Windows y macOS** sin necesidad de instalar Python ni
+audio. Funciona en **Windows, macOS y Linux** sin necesidad de instalar Python ni
 programas adicionales: todo lo necesario (spotdl, yt-dlp y ffmpeg) va incluido en
 el paquete.
 
@@ -13,7 +13,8 @@ el paquete.
 | Sistema | Archivo | Tamaño | Requisitos |
 |---------|---------|--------|------------|
 | 🪟 **Windows** 10/11 (64 bits) | `SpotifyDownloader-Windows.zip` | ~154 MB | Nada más |
-| 🍎 **macOS** (Apple Silicon) | `SpotifyDownloader-macOS.dmg` | ~74 MB | Mac con chip M1 o superior, macOS 11+ |
+| 🍎 **macOS** (Apple Silicon) | `SpotifyDownloader-macOS.dmg` | ~76 MB | Mac con chip M1 o superior, macOS 11+ |
+| 🐧 **Linux** (x86_64) | `SpotifyDownloader-Linux.tar.gz` | ~100 MB | glibc 2.35+ (Ubuntu 22.04+, Debian 12+, Fedora 36+…), entorno gráfico |
 
 Descarga desde la
 [última versión en GitHub Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest).
@@ -24,10 +25,12 @@ Descarga desde la
   `465B51C8A80066396CC54BD932BEFA8836B256184219BBA3C3FED5A12AFFFC88`
 - `SpotifyDownloader-macOS.dmg`:
   `0aff4b6912d6d02494ad6abc58a8ff8c96b04116c3d99f5d71f315a00eaf9184`
+- `SpotifyDownloader-Linux.tar.gz`:
+  `cb1f0c050bc6941f4676b614fc49aabbf8abd84b3fab2b8d3b76ef543b7bfc0c`
 
 > ⚠️ **Macs Intel no están soportadas**: el DMG es para chips Apple Silicon
 > (M1, M2, M3, M4 o superior). La versión Windows es para Windows 10/11 de
-> 64 bits.
+> 64 bits. La versión Linux es para **x86_64** (no ARM) con glibc 2.35+.
 
 ---
 
@@ -88,6 +91,43 @@ Después ábrela normalmente (o de nuevo con clic derecho → Abrir).
 
 ---
 
+## Cómo se usa en Linux
+
+1. Descarga `SpotifyDownloader-Linux.tar.gz` y extráelo:
+
+   ```bash
+   tar -xzf SpotifyDownloader-Linux.tar.gz
+   ```
+
+2. Entra en la carpeta y ejecuta la app:
+
+   ```bash
+   cd SpotifyDownloader
+   ./SpotifyDownloader
+   ```
+
+   Si no arranca, dale permisos primero y vuelve a intentarlo:
+
+   ```bash
+   chmod +x SpotifyDownloader
+   ```
+
+3. Pega la URL de una playlist, álbum o canción de Spotify.
+4. Elige la carpeta de descarga y pulsa **Descargar Playlist**.
+
+### Qué va incluido en el tar.gz
+
+- **spotdl** y **yt-dlp**: dentro del paquete (carpeta `_internal`).
+- **ffmpeg**: dentro del paquete (binario estático; no hace falta instalarlo).
+- **deno**: la app lo descarga sola la primera vez que hace falta (necesita
+  conexión a internet, igual que para bajar la música).
+
+> Requiere **Linux x86_64** (64 bits) con **glibc 2.35 o superior**: Ubuntu
+> 22.04+, Debian 12+, Fedora 36+, Linux Mint 21+… y un entorno gráfico (X11 o
+> Wayland con XWayland). No funciona en Alpine/musl ni en Linux ARM.
+
+---
+
 ## Qué hace
 
 - Interfaz en español, sencilla: pegas una URL de Spotify, eliges una carpeta y
@@ -115,7 +155,15 @@ Después ábrela normalmente (o de nuevo con clic derecho → Abrir).
 - macOS 11 (Big Sur) o posterior.
 - Espacio libre: unos **100 MB** para la app, más el espacio de los MP3.
 
-**En ambos:** conexión a Internet.
+**Linux:**
+
+- **x86_64** (64 bits). No funciona en Linux ARM.
+- **glibc 2.35 o superior**: Ubuntu 22.04+, Debian 12+, Fedora 36+, Linux Mint 21+…
+  (no compatible con Alpine/musl).
+- Entorno gráfico (X11 o Wayland con XWayland).
+- Espacio libre: unos **250 MB** para la app, más el espacio de los MP3.
+
+**En todos:** conexión a Internet.
 
 ## Credenciales de Spotify (opcional)
 
@@ -150,7 +198,7 @@ oficial de Spotify.
   YouTube/YouTube Music a través de spotdl y yt-dlp.
 - La app no tiene botón de cancelar durante una descarga. Si cierras la ventana,
   espera a que termine el proceso o ciérralo desde el Administrador de tareas
-  (Windows) o el Monitor de Actividad (macOS).
+  (Windows), el Monitor de Actividad (macOS) o el monitor de sistema (Linux).
 - No hay rotación de logs; si crece demasiado, puedes borrar el fichero de log
   (ver abajo).
 - spotdl y yt-dlp van congelados dentro de la app: si YouTube cambia algo, puede
@@ -162,9 +210,11 @@ oficial de Spotify.
 - **Configuración:**
   - Windows: `%APPDATA%\SpotifyDownloader\config.json`
   - macOS: `~/Library/Application Support/SpotifyDownloader/config.json`
+  - Linux: `~/.config/spotify-downloader/config.json` (o `$XDG_CONFIG_HOME`)
 - **Log:**
   - Windows: `%APPDATA%\SpotifyDownloader\spotify-downloader.log`
   - macOS: `~/Library/Application Support/SpotifyDownloader/spotify-downloader.log`
+  - Linux: `~/.config/spotify-downloader/spotify-downloader.log` (o `$XDG_CONFIG_HOME`)
 
 ## Problemas frecuentes
 
@@ -173,6 +223,9 @@ oficial de Spotify.
 | SmartScreen bloquea el `.exe` (Windows) | *Más información* → *Ejecutar de todas formas*. |
 | El `.exe` no arranca o da error de módulos | Asegúrate de haber extraído la carpeta completa y de que `_internal` está junto al `.exe`. |
 | macOS no deja abrir la app | Clic derecho → *Abrir*; si dice "dañada", `xattr -cr /Applications/SpotifyDownloader.app`. |
+| Linux: `Permission denied` al ejecutar | `chmod +x SpotifyDownloader` y vuelve a lanzarlo. |
+| Linux: error de `GLIBC_2.xx` no encontrado | Tu distro es más antigua que Ubuntu 22.04; actualízala o usa un contenedor más reciente. |
+| Linux: no abre ventana (servidor sin escritorio) | Necesita entorno gráfico (X11/Wayland). En servidores usa escritorio remoto o X11 forwarding. |
 | No encuentra una canción | Mira el resumen final y el log; puede no estar disponible en YouTube en tu región. |
 | Playlist de más de 100 canciones incompleta | Configura credenciales propias con **⚙️**. |
 | Playlist privada | No soportado todavía (requiere login de usuario). |
@@ -227,23 +280,40 @@ Con el script incluido (descarga el ffmpeg estático arm64 y monta el DMG):
 Genera `~/SpotifyDownloader-macOS.dmg`. Requisitos: Python 3.11, PyInstaller y
 un Mac con Apple Silicon.
 
+### Construir la versión Linux
+
+Con el script incluido (descarga el ffmpeg estático x64 y empaqueta el tar.gz):
+
+```bash
+./scripts/build-linux.sh
+```
+
+Genera `dist/SpotifyDownloader-Linux.tar.gz`. Requisitos: Python 3.10+ con
+tkinter, PyInstaller y una distro con glibc 2.35+ (para máxima compatibilidad se
+compila en Ubuntu 22.04). En el repositorio hay un workflow de GitHub Actions
+(`.github/workflows/build-linux.yml`) que compila, prueba el flujo completo de la
+app y adjunta el tar.gz al release automáticamente.
+
 Hay más detalles de arquitectura, diagnóstico y pruebas en
 [`HANDOFF.md`](HANDOFF.md).
 
 También existen dos modos ocultos de prueba (sin interfaz):
 
-```powershell
-SpotifyDownloader.exe --run-spotdl-cli <tracks.spotdl> <carpeta_salida> <log>
-SpotifyDownloader.exe --run-download-cli <url_spotify> <carpeta_salida> <log>
+```bash
+SpotifyDownloader --run-spotdl-cli <tracks.spotdl> <carpeta_salida> <log>
+SpotifyDownloader --run-download-cli <url_spotify> <carpeta_salida> <log>
 ```
+
+(En Windows, `SpotifyDownloader.exe` con los mismos argumentos.)
 
 ## Créditos y aviso legal
 
 Este proyecto se apoya en herramientas de terceros: [spotdl](https://github.com/spotDL/spotify-downloader),
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/),
 [Deno](https://deno.com/) y [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
-Cada una conserva su propia licencia. El DMG de macOS incluye un binario estático
-de FFmpeg (GPL) y su licencia en `LICENSE-ffmpeg.txt`.
+Cada una conserva su propia licencia. El DMG de macOS y el paquete de Linux
+incluyen un binario estático de FFmpeg (GPL) y su licencia en
+`LICENSE-ffmpeg.txt`.
 
 La aplicación no aloja ni distribuye música: solo automatiza la descarga desde
 YouTube/YouTube Music. Usa la herramienta únicamente con contenido que tengas
