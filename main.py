@@ -163,6 +163,26 @@ def _find_embed_track_entity(obj):
     return None
 
 
+def _clean_spotify_text(value) -> str:
+    """Normalizar texto del embed: espacios duros, cero-ancho, etc.
+
+    Spotify separa artistas con coma + espacio duro (\\xa0) en algunos casos.
+    Si no se normaliza, el nombre queda como un solo artista y la búsqueda en
+    YouTube Music falla (p. ej. "Elbow,\\xa0Richard Hawley - The Fix").
+    """
+    text = str(value or "")
+    for char in ("\u00a0", "\u202f", "\u2007", "\u2060", "\u200b"):
+        text = text.replace(char, " ")
+    text = text.replace("\u200e", "").replace("\u200f", "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _split_artists(value):
+    """Separar artistas por comas, tolerando espacios duros o repetidos."""
+    text = _clean_spotify_text(value)
+    return [artist.strip() for artist in re.split(r"\s*,\s*", text) if artist.strip()]
+
+
 def _get_embed_tracks(url: str):
     """Obtener las canciones vía embed público de Spotify (sin credenciales).
 
@@ -214,12 +234,14 @@ def _get_embed_tracks(url: str):
                     a.get("name", "") if isinstance(a, dict) else str(a)
                     for a in artists
                 )
-            title = (entity.get("title") or entity.get("name") or "").strip()
+            title = _clean_spotify_text(
+                entity.get("title") or entity.get("name") or ""
+            )
             if title:
                 return [
                     {
                         "title": title,
-                        "artists": str(artists).strip(),
+                        "artists": _clean_spotify_text(artists),
                         "uri": entity.get("uri", ""),
                         "duration_ms": int(entity.get("duration") or 0),
                         "explicit": bool(entity.get("isExplicit", False)),
@@ -233,11 +255,13 @@ def _get_embed_tracks(url: str):
     for track in tracks:
         if not isinstance(track, dict):
             continue
-        title = (track.get("title") or track.get("name") or "").strip()
+        title = _clean_spotify_text(
+            track.get("title") or track.get("name") or ""
+        )
         artists = track.get("subtitle") or track.get("artists") or ""
         if isinstance(artists, list):
             artists = ", ".join(str(a) for a in artists)
-        artists = str(artists).strip()
+        artists = _clean_spotify_text(artists)
         if title:
             result.append(
                 {
@@ -263,14 +287,15 @@ def _write_spotdl_file(tracks, path: Path) -> int:
     for index, track in enumerate(tracks):
         uri = track.get("uri", "")
         song_id = uri.rsplit(":", 1)[-1] if uri else ""
-        artists_str = (track.get("artists") or "").strip()
-        artists = [a.strip() for a in artists_str.split(", ") if a.strip()]
+        artists = _split_artists(track.get("artists"))
         if not artists:
             artists = ["Desconocido"]
+        artists_str = ", ".join(artists)
+        title = _clean_spotify_text(track.get("title"))
         duration = round((track.get("duration_ms") or 0) / 1000)
         songs.append(
             {
-                "name": track.get("title", ""),
+                "name": title,
                 "artists": artists,
                 "artist": artists_str or "Desconocido",
                 "genres": [],
@@ -300,12 +325,100 @@ def _write_spotdl_file(tracks, path: Path) -> int:
     return len(songs)
 
 
+def _sanitize_filename_part(text: str) -> str:
+    """Misma limpieza que aplica spotdl a {artist} y {title}."""
+    output = "".join(ch for ch in str(text or "") if ch not in "/?\\*|<>")
+    output = re.sub(r"\s{2,}", " ", output)
+    return output.replace('"', "'").replace(":", "-")
+
+
+def _expected_mp3_path(track, output_dir) -> Path:
+    """Ruta que generará spotdl para una canción con la plantilla actual."""
+    artists = _split_artists(track.get("artists"))
+    artist = artists[0] if artists else "Desconocido"
+    title = _clean_spotify_text(track.get("title"))
+    name = (
+        f"{_sanitize_filename_part(artist)} - "
+        f"{_sanitize_filename_part(title)}.mp3"
+    )
+    return Path(output_dir) / name
+
+
+def _missing_embed_tracks(tracks, output_dir):
+    """Canciones del embed que aún no tienen su MP3 en la carpeta."""
+    missing = []
+    for track in tracks or []:
+        try:
+            if not _expected_mp3_path(track, output_dir).exists():
+                missing.append(track)
+        except OSError:
+            missing.append(track)
+    return missing
+
+
+def _reset_spotdl_client() -> None:
+    """spotdl guarda un singleton y falla en la segunda descarga del proceso.
+
+    Sin este reset, al pulsar Descargar dos veces en la misma sesión aparece
+    "A spotify client has already been initialized".
+    """
+    try:
+        from spotdl.utils.spotify import SpotifyClient
+
+        SpotifyClient._instance = None
+        SpotifyClient._use_official_api = False
+    except Exception:
+        pass
+
+
+def _install_no_window_patch():
+    """Evitar ventanas de consola de ffmpeg/deno en el .exe --windowed.
+
+    En Windows, un proceso de consola hijo (ffmpeg) crea una ventana nueva si
+    el padre no tiene consola. Se parchean subprocess.Popen y
+    asyncio.create_subprocess_exec para añadir CREATE_NO_WINDOW. Devuelve una
+    función para restaurar los parches.
+    """
+    if not IS_WINDOWS:
+        return lambda: None
+
+    import subprocess as _subprocess
+    import asyncio as _asyncio
+
+    create_no_window = getattr(_subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    orig_popen = _subprocess.Popen
+    orig_create = _asyncio.create_subprocess_exec
+
+    class _NoWindowPopen(orig_popen):
+        def __init__(self, *args, **kwargs):
+            kwargs["creationflags"] = (
+                kwargs.get("creationflags", 0) | create_no_window
+            )
+            super().__init__(*args, **kwargs)
+
+    async def _no_window_create(*args, **kwargs):
+        kwargs["creationflags"] = (
+            kwargs.get("creationflags", 0) | create_no_window
+        )
+        return await orig_create(*args, **kwargs)
+
+    _subprocess.Popen = _NoWindowPopen
+    _asyncio.create_subprocess_exec = _no_window_create
+
+    def restore():
+        _subprocess.Popen = orig_popen
+        _asyncio.create_subprocess_exec = orig_create
+
+    return restore
+
+
 def _run_spotdl_in_process(spotdl_args, emit):
     """Ejecutar spotdl dentro de este proceso (modo frozen).
 
     - Redirige stdout/stderr a `emit` línea a línea (rich usa \\r).
     - Neutraliza signal.signal (spotdl lo llama y falla fuera del hilo principal).
     - Añade _internal/ al PATH para que yt-dlp encuentre ffmpeg/deno.
+    - En Windows, añade CREATE_NO_WINDOW a ffmpeg/deno (sin ventanas negras).
     - Ajusta sys.argv y desactiva sys.frozen (si no, spotdl arranca su web UI).
 
     Devuelve el código de salida de spotdl. Las excepciones inesperadas se
@@ -319,6 +432,7 @@ def _run_spotdl_in_process(spotdl_args, emit):
     old_stderr = sys.stderr
     old_frozen = getattr(sys, "frozen", False)
     old_signal = _signal.signal
+    restore_no_window = _install_no_window_patch()
 
     class _PipeWriter(io.TextIOBase):
         def __init__(self, emit_line):
@@ -339,6 +453,9 @@ def _run_spotdl_in_process(spotdl_args, emit):
             pass
 
     _signal.signal = lambda *a, **kw: None
+    # Si una pasada anterior inicializó SpotifyClient, spotdl aborta. Resetear
+    # antes de cada pasada permite reintentar canciones en la misma sesión.
+    _reset_spotdl_client()
     try:
         # yt-dlp busca deno/ffmpeg junto al exe (sys.executable), pero en el
         # bundle onedir están en _internal/. Añadimos _internal/ al PATH.
@@ -367,6 +484,8 @@ def _run_spotdl_in_process(spotdl_args, emit):
             exit_code = 1
             raise
     finally:
+        _reset_spotdl_client()
+        restore_no_window()
         _signal.signal = old_signal
         sys.argv = old_argv
         sys.stdout = old_stdout
@@ -938,6 +1057,15 @@ class SpotifyDownloader(customtkinter.CTk):
         if result:
             return result
 
+        # En modo script, _install_deps deja ffmpeg/deno junto a main.py
+        if not getattr(sys, "frozen", False) and "__file__" in globals():
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            candidate = os.path.join(
+                script_dir, name + ".exe" if IS_WINDOWS else name
+            )
+            if os.path.isfile(candidate):
+                return candidate
+
         # En modo frozen: buscar los binarios adjuntos junto al ejecutable
         if getattr(sys, "frozen", False):
             exe_dir = os.path.dirname(sys.executable)
@@ -1211,6 +1339,7 @@ class SpotifyDownloader(customtkinter.CTk):
         # Contar MP3s existentes ANTES de empezar (para el resumen final)
         existing_at_start = self._count_existing_mp3s(output_dir)
         spotdl_file_path = None
+        retry_file_path = None
         try:
             cfg = _load_config()
             client_id = (cfg.get("client_id") or "").strip()
@@ -1348,72 +1477,74 @@ class SpotifyDownloader(customtkinter.CTk):
             # Guardar todas las líneas de spotdl para el resumen final
             self._spotdl_lines = []
 
-            if use_module:
-                # ── Modo frozen: ejecutar spotdl en proceso ──
-                import queue as _queue
+            def _run_spotdl_pass(args_to_run):
+                """Ejecutar una pasada de spotdl (frozen en proceso o subprocess)."""
+                if use_module:
+                    # ── Modo frozen: ejecutar spotdl en proceso ──
+                    import queue as _queue
 
-                self._log("=" * 60)
-                out_queue: "_queue.Queue" = _queue.Queue()
-                spotdl_exit_code = 1
+                    self._log("=" * 60)
+                    out_queue: "_queue.Queue" = _queue.Queue()
+                    pass_exit_code = 1
 
-                def _run_spotdl():
-                    """Ejecuta spotdl en proceso capturando su salida."""
-                    nonlocal spotdl_exit_code
-                    try:
-                        self._log(
-                            f"   ▶ Ejecutando spotdl en proceso con args: {spotdl_args}"
-                        )
-                        spotdl_exit_code = _run_spotdl_in_process(
-                            spotdl_args, out_queue.put
-                        )
-                    except Exception as exc:
-                        # Capturar cualquier excepción y mostrarla en el log,
-                        # si no se pierde en silencio.
-                        import traceback
-                        detail = str(exc)
-                        if hasattr(exc, "error") and exc.error:
-                            detail += f" | Detalle: {exc.error}"
-                        self._log(f"   ❌ Error en spotdl: {detail}")
-                        self._log(traceback.format_exc())
-                    finally:
-                        out_queue.put(None)  # señal de fin
-
-                # NO daemon=True: el hilo debe vivir hasta que spotdl termine,
-                # si no el ThreadPoolExecutor interno de spotdl se cierra antes
-                # y da "cannot schedule new futures after shutdown".
-                threading.Thread(target=_run_spotdl).start()
-                self._log("   ⏳ Esperando líneas de spotdl...")
-
-                import time as _time
-                _last_line_time = _time.time()
-                _last_mp3_count = -1
-                while True:
-                    try:
-                        line = out_queue.get(timeout=0.5)
-                    except _queue.Empty:
-                        # Monitoreo de MP3s en disco: muestra progreso real
-                        # aunque rich no emita líneas (barras con \r).
+                    def _run_spotdl():
+                        """Ejecuta spotdl en proceso capturando su salida."""
+                        nonlocal pass_exit_code
                         try:
-                            current_mp3s = len(list(Path(output_dir).glob("*.mp3")))
-                            if current_mp3s != _last_mp3_count:
-                                self._log(f"   🎵 {current_mp3s} MP3 en la carpeta...")
-                                _last_mp3_count = current_mp3s
-                        except Exception:
-                            pass
-                        # Heartbeat: si pasan 20s sin líneas ni cambios, avisar
-                        if _time.time() - _last_line_time > 20:
-                            self._log("   ⏳ Siguiendo descargando... (puede tardar varios minutos)")
-                            _last_line_time = _time.time()
-                        continue
-                    if line is None:
-                        break
-                    _last_line_time = _time.time()
-                    self._process_spotdl_line(line, output_dir)
+                            self._log(
+                                f"   ▶ Ejecutando spotdl en proceso con args: {args_to_run}"
+                            )
+                            pass_exit_code = _run_spotdl_in_process(
+                                args_to_run, out_queue.put
+                            )
+                        except Exception as exc:
+                            # Capturar cualquier excepción y mostrarla en el log,
+                            # si no se pierde en silencio.
+                            import traceback
+                            detail = str(exc)
+                            if hasattr(exc, "error") and exc.error:
+                                detail += f" | Detalle: {exc.error}"
+                            self._log(f"   ❌ Error en spotdl: {detail}")
+                            self._log(traceback.format_exc())
+                        finally:
+                            out_queue.put(None)  # señal de fin
 
-                returncode = spotdl_exit_code
-            else:
+                    # NO daemon=True: el hilo debe vivir hasta que spotdl termine,
+                    # si no el ThreadPoolExecutor interno de spotdl se cierra antes
+                    # y da "cannot schedule new futures after shutdown".
+                    threading.Thread(target=_run_spotdl).start()
+                    self._log("   ⏳ Esperando líneas de spotdl...")
+
+                    import time as _time
+                    _last_line_time = _time.time()
+                    _last_mp3_count = -1
+                    while True:
+                        try:
+                            line = out_queue.get(timeout=0.5)
+                        except _queue.Empty:
+                            # Monitoreo de MP3s en disco: muestra progreso real
+                            # aunque rich no emita líneas (barras con \r).
+                            try:
+                                current_mp3s = len(list(Path(output_dir).glob("*.mp3")))
+                                if current_mp3s != _last_mp3_count:
+                                    self._log(f"   🎵 {current_mp3s} MP3 en la carpeta...")
+                                    _last_mp3_count = current_mp3s
+                            except Exception:
+                                pass
+                            # Heartbeat: si pasan 20s sin líneas ni cambios, avisar
+                            if _time.time() - _last_line_time > 20:
+                                self._log("   ⏳ Siguiendo descargando... (puede tardar varios minutos)")
+                                _last_line_time = _time.time()
+                            continue
+                        if line is None:
+                            break
+                        _last_line_time = _time.time()
+                        self._process_spotdl_line(line, output_dir)
+
+                    return pass_exit_code
+
                 # ── Modo script: ejecutar spotdl como subprocess ──
-                cmd = [spotdl_path] + spotdl_args
+                cmd = [spotdl_path] + args_to_run
                 self._log(f"\n▶ Ejecutando: {' '.join(cmd)}")
                 self._log("=" * 60)
 
@@ -1439,33 +1570,79 @@ class SpotifyDownloader(customtkinter.CTk):
                     if line:
                         self._process_spotdl_line(line.rstrip('\n').strip(), output_dir)
 
-                returncode = process.wait()
+                return process.wait()
+
+            returncode = _run_spotdl_pass(spotdl_args)
+
+            # ── Reintento de las que hayan fallado ──
+            # YouTube Music a veces devuelve vídeos con restricción de edad o
+            # que yt-dlp no puede bajar. En la segunda pasada usamos YouTube
+            # normal, que suele tener otra copia disponible.
+            missing_tracks = (
+                _missing_embed_tracks(embed_tracks, output_dir)
+                if embed_tracks else []
+            )
+            if missing_tracks:
+                self._log(
+                    f"\n♻️ Quedan {len(missing_tracks)} canciones. "
+                    "Reintentando con YouTube..."
+                )
+                for track in missing_tracks[:10]:
+                    self._log(
+                        f"      - {track.get('artists', '')} - "
+                        f"{track.get('title', '')}"
+                    )
+                if len(missing_tracks) > 10:
+                    self._log(f"      ... y {len(missing_tracks) - 10} más")
+
+                retry_file_path = (
+                    Path(tempfile.gettempdir()) / "spotify-downloader-retry.spotdl"
+                )
+                _write_spotdl_file(missing_tracks, retry_file_path)
+                retry_args = [str(retry_file_path)] + spotdl_args[1:]
+                try:
+                    retry_args[retry_args.index("youtube-music")] = "youtube"
+                except ValueError:
+                    pass
+                retry_code = _run_spotdl_pass(retry_args)
+                if retry_code == 0:
+                    returncode = 0
+                missing_tracks = _missing_embed_tracks(embed_tracks, output_dir)
 
             # ── Resumen final (común a ambos modos) ──
             final_count = len(list(Path(output_dir).glob("*.mp3")))
-            skipped_re = re.compile(r': Skipped$')
-            error_re = re.compile(r'Error downloading song (.+?)(?:\s*:|$)')
-            skipped = sum(1 for line in self._spotdl_lines if skipped_re.search(line))
-            failed = [m.group(1) for line in self._spotdl_lines
-                      if (m := error_re.match(line))]
 
             # Canciones nuevas = totales menos las que ya había al empezar
             new_downloaded = max(0, final_count - existing_at_start)
 
             self._log("=" * 60)
-            if returncode == 0 or returncode is None:
+            all_present = bool(embed_tracks) and not missing_tracks
+            if returncode == 0 or returncode is None or all_present:
                 self._log(f"\n✅ ¡Descarga completada!")
                 self._log(f"   Canciones nuevas descargadas: {new_downloaded}")
                 if existing_at_start > 0:
                     self._log(f"   Ya existían de antes: {existing_at_start} (omitidas)")
                 self._log(f"   Total en la carpeta: {final_count}")
-                if failed:
-                    self._log(f"   No encontradas en YouTube Music: {len(failed)}")
-                    for track in failed[:5]:
-                        self._log(f"      - {track}")
-                    if len(failed) > 5:
-                        self._log(f"      ... y {len(failed) - 5} más")
-                self._download_finished(True, f"{new_downloaded} nuevas, {final_count} en total")
+                if missing_tracks:
+                    total_missing = len(missing_tracks)
+                    self._log(
+                        f"   ⚠️ No se pudieron descargar {total_missing} canciones:"
+                    )
+                    for track in missing_tracks[:10]:
+                        self._log(
+                            f"      - {track.get('artists', '')} - "
+                            f"{track.get('title', '')}"
+                        )
+                    if total_missing > 10:
+                        self._log(f"      ... y {total_missing - 10} más")
+                    self._download_finished(
+                        True,
+                        f"{new_downloaded} nuevas, {total_missing} pendientes",
+                    )
+                else:
+                    self._download_finished(
+                        True, f"{new_downloaded} nuevas, {final_count} en total"
+                    )
             else:
                 self._log(f"\n❌ spotdl terminó con código {returncode}")
                 self._download_finished(False, f"Error (código {returncode})")
