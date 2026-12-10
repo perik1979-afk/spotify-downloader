@@ -21,9 +21,10 @@
     1 MP3 válido, exit 0, `__RESULT__ (True, ...)`.
 - **README.md**: añadido con instrucciones para usuarios (descarga, uso,
   SmartScreen, credenciales, límites, resolución de problemas y build).
-- **GitHub**: commit/push y release pública pendientes de ejecutar al cerrar
-  esta sesión. URL prevista:
+- **GitHub**: commit `fcd3cbe` subido a `main` y release pública `v1.0.0`
+  publicada con el ZIP adjunto:
   <https://github.com/perik1979-afk/spotify-downloader/releases/tag/v1.0.0>.
+  Descarga pública verificada sin token: HTTP 200 y 161.932.373 bytes.
 - **Limitación importante**: sin credenciales propias, el embed público solo
   expone **100 canciones** por playlist/álbum. Para listas mayores hay que
   configurar credenciales de app con el botón ⚙️.
@@ -309,11 +310,12 @@ del álbum de 11 en Python y en el `.exe` final.
 
 ## Próximos pasos
 
-1. Commit/push de `main.py`, `README.md`, `HANDOFF.md` y `.gitignore`.
-2. Crear la release `v1.0.0` y adjuntar el ZIP como asset público.
-3. Verificar la descarga del asset sin autenticación.
+1. (Hecho) Commit/push de `main.py`, `README.md`, `HANDOFF.md` y `.gitignore`.
+2. (Hecho) Release `v1.0.0` con el ZIP adjunto como asset público.
+3. (Hecho) Descarga del asset sin autenticación verificada (HTTP 200).
 4. (Diferido) Probar el flujo nuevo en macOS y regenerar el DMG.
 5. (Opcional) Smoke test y adjunto automático del ZIP en el workflow.
+6. Revocar el token clásico de GitHub usado para publicar.
 
 ## Historial resumido de errores
 

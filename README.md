@@ -9,6 +9,9 @@ paquete.
 > **Descarga directa (Windows):**
 > [Última versión en GitHub Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest)
 > → asset `SpotifyDownloader-Windows.zip` (~154 MB).
+>
+> SHA256 del ZIP de la versión 1.0.0:
+> `465B51C8A80066396CC54BD932BEFA8836B256184219BBA3C3FED5A12AFFFC88`
 
 ---
 
