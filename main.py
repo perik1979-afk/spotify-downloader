@@ -464,6 +464,23 @@ def _run_spotdl_in_process(spotdl_args, emit):
         if os.path.isdir(internal):
             os.environ["PATH"] = internal + os.pathsep + os.environ.get("PATH", "")
 
+        # macOS: ffmpeg va dentro del .app (Contents/MacOS) y deno se instala
+        # en ~/.deno/bin; el PATH de un .app lanzado desde Finder no los
+        # incluye. Añadimos sus carpetas para que spotdl y yt-dlp los vean.
+        _extra_dirs = [
+            exe_dir,
+            os.path.join(exe_dir, "_internal"),
+            os.path.expanduser("~/.deno/bin"),
+            os.path.expanduser("~/.local/bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ]
+        _path_parts = os.environ.get("PATH", "").split(os.pathsep)
+        for _dir in _extra_dirs:
+            if os.path.isdir(_dir) and _dir not in _path_parts:
+                os.environ["PATH"] = _dir + os.pathsep + os.environ.get("PATH", "")
+                _path_parts.insert(0, _dir)
+
         sys.argv = ["spotdl", "download"] + spotdl_args
         sys.frozen = False  # type: ignore[attr-defined]
         writer = _PipeWriter(emit)
@@ -1086,6 +1103,7 @@ class SpotifyDownloader(customtkinter.CTk):
             "/sbin",
             os.path.expanduser("~/bin"),
             os.path.expanduser("~/.local/bin"),
+            os.path.expanduser("~/.deno/bin"),
             "/opt/homebrew/sbin",
         ]
 

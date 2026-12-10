@@ -2,35 +2,36 @@
 
 Aplicación de escritorio con interfaz gráfica para **descargar playlists, álbumes
 y canciones públicas de Spotify como MP3**, usando YouTube Music como fuente de
-audio. Funciona en Windows sin necesidad de instalar Python ni programas
-adicionales: todo lo necesario (spotdl, yt-dlp, ffmpeg y deno) va incluido en el
-paquete.
-
-> **Descarga directa (Windows):**
-> [Última versión en GitHub Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest)
-> → asset `SpotifyDownloader-Windows.zip` (~154 MB).
->
-> SHA256 del ZIP de la versión 1.0.0:
-> `465B51C8A80066396CC54BD932BEFA8836B256184219BBA3C3FED5A12AFFFC88`
+audio. Funciona en **Windows y macOS** sin necesidad de instalar Python ni
+programas adicionales: todo lo necesario (spotdl, yt-dlp y ffmpeg) va incluido en
+el paquete.
 
 ---
 
-## Qué hace
+## ⬇️ Descargas
 
-- Interfaz en español, sencilla: pegas una URL de Spotify, eliges una carpeta y
-  pulsas **Descargar Playlist**.
-- Acepta **playlists, álbumes y canciones sueltas** públicas de Spotify.
-- Descarga el audio desde YouTube Music y lo convierte a **MP3** con ffmpeg.
-- **Omite los MP3 que ya existen** en la carpeta, así puedes repetir la descarga
-  sin volver a bajar lo que ya tienes.
-- Si una canción falla con YouTube Music (por ejemplo, un vídeo con restricción
-  de edad), la **reintenta automáticamente con YouTube normal**.
-- Al terminar muestra cuántas canciones se han descargado y, si alguna no se
-  encontró, la lista con las que quedaron pendientes.
-- Guarda un **log de diagnóstico** en
-  `%APPDATA%\SpotifyDownloader\spotify-downloader.log`.
+| Sistema | Archivo | Tamaño | Requisitos |
+|---------|---------|--------|------------|
+| 🪟 **Windows** 10/11 (64 bits) | `SpotifyDownloader-Windows.zip` | ~154 MB | Nada más |
+| 🍎 **macOS** (Apple Silicon) | `SpotifyDownloader-macOS.dmg` | ~74 MB | Mac con chip M1 o superior, macOS 11+ |
 
-## Cómo se usa (Windows)
+Descarga desde la
+[última versión en GitHub Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest).
+
+**SHA256 de la versión 1.0.0:**
+
+- `SpotifyDownloader-Windows.zip`:
+  `465B51C8A80066396CC54BD932BEFA8836B256184219BBA3C3FED5A12AFFFC88`
+- `SpotifyDownloader-macOS.dmg`:
+  `dc3cb6054667a8a10e436bf23f6fb5489bfc8e1e5056c8689362b9c96fb10cff`
+
+> ⚠️ **Macs Intel no están soportadas**: el DMG es para chips Apple Silicon
+> (M1, M2, M3, M4 o superior). La versión Windows es para Windows 10/11 de
+> 64 bits.
+
+---
+
+## Cómo se usa en Windows
 
 1. Descarga `SpotifyDownloader-Windows.zip` desde
    [Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest).
@@ -56,12 +57,65 @@ que está a su lado (contiene Python, spotdl, ffmpeg, deno, etc.). Si mueves sol
 `SpotifyDownloader.exe`, dejará de funcionar. Mueve o comparte siempre la carpeta
 completa.
 
+---
+
+## Cómo se usa en macOS
+
+1. Descarga `SpotifyDownloader-macOS.dmg` desde
+   [Releases](https://github.com/perik1979-afk/spotify-downloader/releases/latest).
+2. Abre el DMG y **arrastra `SpotifyDownloader` a la carpeta Aplicaciones**.
+3. La primera vez, ábrela con **clic derecho → Abrir** (macOS la bloqueará
+   porque la app no está firmada con una cuenta de desarrollador de Apple).
+4. Pega la URL de una playlist, álbum o canción de Spotify.
+5. Elige la carpeta de descarga y pulsa **Descargar Playlist**.
+
+### Si macOS dice que la app está "dañada"
+
+Es el aviso de Gatekeeper por no estar firmada. Abre la Terminal y ejecuta:
+
+```bash
+xattr -cr /Applications/SpotifyDownloader.app
+```
+
+Después ábrela normalmente (o de nuevo con clic derecho → Abrir).
+
+### Qué va incluido en el DMG
+
+- **spotdl** y **yt-dlp**: dentro de la app.
+- **ffmpeg**: dentro de la app (binario estático; no hace falta Homebrew).
+- **deno**: la app lo descarga sola la primera vez que hace falta (necesita
+  conexión a internet, igual que para bajar la música).
+
+---
+
+## Qué hace
+
+- Interfaz en español, sencilla: pegas una URL de Spotify, eliges una carpeta y
+  pulsas **Descargar Playlist**.
+- Acepta **playlists, álbumes y canciones sueltas** públicas de Spotify.
+- Descarga el audio desde YouTube Music y lo convierte a **MP3** con ffmpeg.
+- **Omite los MP3 que ya existen** en la carpeta, así puedes repetir la descarga
+  sin volver a bajar lo que ya tienes.
+- Si una canción falla con YouTube Music (por ejemplo, un vídeo con restricción
+  de edad), la **reintenta automáticamente con YouTube normal**.
+- Al terminar muestra cuántas canciones se han descargado y, si alguna no se
+  encontró, la lista con las que quedaron pendientes.
+
 ## Requisitos
 
+**Windows:**
+
 - Windows 10 u 11 de 64 bits.
-- Conexión a Internet.
-- Espacio libre: unos **400 MB** para la aplicación (el ZIP ocupa ~154 MB y la
-  carpeta extraída ~353 MB), más el espacio de los MP3 que descargues.
+- Espacio libre: unos **400 MB** para la aplicación (ZIP ~154 MB, carpeta
+  extraída ~353 MB), más el espacio de los MP3.
+
+**macOS:**
+
+- Mac con chip **Apple Silicon** (M1 o superior). No funciona en Macs Intel.
+- macOS 11 (Big Sur) o posterior.
+- Espacio libre: unos **100 MB** para la app, más el espacio de los MP3.
+
+**En ambos:** conexión a Internet.
 
 ## Credenciales de Spotify (opcional)
 
@@ -77,10 +131,10 @@ de Spotify con el botón **⚙️** de la ventana:
 2. Copia el **Client ID** y el **Client Secret**.
 3. Pégalos en la ventana de configuración y pulsa **Guardar**.
 
-Las credenciales se guardan en
-`%APPDATA%\SpotifyDownloader\config.json` **en texto plano** (solo en tu PC; no
-se suben a GitHub). Con credenciales, las listas de más de 100 canciones se leen
-mediante la API oficial de Spotify.
+Las credenciales se guardan **en texto plano** solo en tu equipo (ver
+[Dónde quedan los archivos](#dónde-quedan-los-archivos)); no se suben a GitHub.
+Con credenciales, las listas de más de 100 canciones se leen mediante la API
+oficial de Spotify.
 
 > Las **playlists privadas** requerirían iniciar sesión con tu cuenta de Spotify
 > (OAuth de usuario). Eso todavía no está implementado.
@@ -95,26 +149,34 @@ mediante la API oficial de Spotify.
 - No se descarga audio directamente de Spotify: el audio procede de
   YouTube/YouTube Music a través de spotdl y yt-dlp.
 - La app no tiene botón de cancelar durante una descarga. Si cierras la ventana,
-  espera a que termine el proceso o ciérralo desde el Administrador de tareas.
-- No hay rotación de logs; si crece demasiado, puedes borrar
-  `%APPDATA%\SpotifyDownloader\spotify-downloader.log`.
+  espera a que termine el proceso o ciérralo desde el Administrador de tareas
+  (Windows) o el Monitor de Actividad (macOS).
+- No hay rotación de logs; si crece demasiado, puedes borrar el fichero de log
+  (ver abajo).
+- spotdl y yt-dlp van congelados dentro de la app: si YouTube cambia algo, puede
+  hacer falta una versión nueva de la aplicación.
 
 ## Dónde quedan los archivos
 
 - **MP3:** en la carpeta que elijas, con el formato `Artista - Título.mp3`.
-- **Configuración:** `%APPDATA%\SpotifyDownloader\config.json`.
-- **Log:** `%APPDATA%\SpotifyDownloader\spotify-downloader.log`.
+- **Configuración:**
+  - Windows: `%APPDATA%\SpotifyDownloader\config.json`
+  - macOS: `~/Library/Application Support/SpotifyDownloader/config.json`
+- **Log:**
+  - Windows: `%APPDATA%\SpotifyDownloader\spotify-downloader.log`
+  - macOS: `~/Library/Application Support/SpotifyDownloader/spotify-downloader.log`
 
 ## Problemas frecuentes
 
 | Problema | Solución |
 |----------|----------|
-| SmartScreen bloquea el `.exe` | *Más información* → *Ejecutar de todas formas*. |
+| SmartScreen bloquea el `.exe` (Windows) | *Más información* → *Ejecutar de todas formas*. |
 | El `.exe` no arranca o da error de módulos | Asegúrate de haber extraído la carpeta completa y de que `_internal` está junto al `.exe`. |
+| macOS no deja abrir la app | Clic derecho → *Abrir*; si dice "dañada", `xattr -cr /Applications/SpotifyDownloader.app`. |
 | No encuentra una canción | Mira el resumen final y el log; puede no estar disponible en YouTube en tu región. |
 | Playlist de más de 100 canciones incompleta | Configura credenciales propias con **⚙️**. |
 | Playlist privada | No soportado todavía (requiere login de usuario). |
-| Quiero ver qué ha pasado | Abre `%APPDATA%\SpotifyDownloader\spotify-downloader.log`. |
+| Quiero ver qué ha pasado | Abre el log (ver [Dónde quedan los archivos](#dónde-quedan-los-archivos)). |
 
 ## Cómo funciona (resumen técnico)
 
@@ -132,13 +194,15 @@ mediante la API oficial de Spotify.
 
 Requisitos: Python 3.11 y las dependencias del proyecto.
 
-```powershell
+```bash
 pip install customtkinter spotdl yt-dlp certifi spotipy
 python main.py
 ```
 
-Para construir el `.exe` en Windows hace falta PyInstaller y tener `ffmpeg.exe`
-y `deno.exe` en la raíz del repositorio:
+### Construir la versión Windows
+
+Hace falta PyInstaller y tener `ffmpeg.exe` y `deno.exe` en la raíz del
+repositorio:
 
 ```powershell
 pyinstaller --name SpotifyDownloader --windowed --onedir --clean --noconfirm `
@@ -149,7 +213,21 @@ pyinstaller --name SpotifyDownloader --windowed --onedir --clean --noconfirm `
 ```
 
 El resultado queda en `dist\SpotifyDownloader\`. Comprime esa carpeta completa
-para distribuirla. Hay más detalles de arquitectura, diagnóstico y pruebas en
+para distribuirla. En el repositorio hay un workflow de GitHub Actions
+(`.github/workflows/build-windows.yml`) que genera el ZIP automáticamente.
+
+### Construir la versión macOS
+
+Con el script incluido (descarga el ffmpeg estático arm64 y monta el DMG):
+
+```bash
+./scripts/build-macos.sh
+```
+
+Genera `~/SpotifyDownloader-macOS.dmg`. Requisitos: Python 3.11, PyInstaller y
+un Mac con Apple Silicon.
+
+Hay más detalles de arquitectura, diagnóstico y pruebas en
 [`HANDOFF.md`](HANDOFF.md).
 
 También existen dos modos ocultos de prueba (sin interfaz):
@@ -164,7 +242,8 @@ SpotifyDownloader.exe --run-download-cli <url_spotify> <carpeta_salida> <log>
 Este proyecto se apoya en herramientas de terceros: [spotdl](https://github.com/spotDL/spotify-downloader),
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/),
 [Deno](https://deno.com/) y [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter).
-Cada una conserva su propia licencia.
+Cada una conserva su propia licencia. El DMG de macOS incluye un binario estático
+de FFmpeg (GPL) y su licencia en `LICENSE-ffmpeg.txt`.
 
 La aplicación no aloja ni distribuye música: solo automatiza la descarga desde
 YouTube/YouTube Music. Usa la herramienta únicamente con contenido que tengas
