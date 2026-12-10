@@ -17,7 +17,11 @@ APP="$WORK/SpotifyDownloader.app"
 DMG_DIR="$WORK/dmg"
 
 echo "== 1/6 Compilando binario (PyInstaller onefile) =="
-python3 -m PyInstaller --clean --name SpotifyDownloader --onefile main.py
+python3 -m PyInstaller --clean --name SpotifyDownloader --onefile \
+    --hidden-import certifi \
+    --collect-all spotdl --collect-all pykakasi \
+    --collect-data ytmusicapi --collect-all curl_cffi \
+    --collect-all spotapi --collect-all spotipy main.py
 
 echo "== 2/6 Descargando ffmpeg estático arm64 =="
 mkdir -p "$WORK"

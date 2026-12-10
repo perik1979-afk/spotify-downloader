@@ -23,7 +23,7 @@ Descarga desde la
 - `SpotifyDownloader-Windows.zip`:
   `465B51C8A80066396CC54BD932BEFA8836B256184219BBA3C3FED5A12AFFFC88`
 - `SpotifyDownloader-macOS.dmg`:
-  `dc3cb6054667a8a10e436bf23f6fb5489bfc8e1e5056c8689362b9c96fb10cff`
+  `0aff4b6912d6d02494ad6abc58a8ff8c96b04116c3d99f5d71f315a00eaf9184`
 
 > ⚠️ **Macs Intel no están soportadas**: el DMG es para chips Apple Silicon
 > (M1, M2, M3, M4 o superior). La versión Windows es para Windows 10/11 de
